@@ -176,6 +176,7 @@ export default function App() {
   const [clients, setClients] = useState([]);
   const [deliveries, setDeliveries] = useState([]);
   const [warehouseItems, setWarehouseItems] = useState([]);
+  const [missingReports, setMissingReports] = useState([]);
 
   const [activeCompanyId, setActiveCompanyId] = useState('');
   const [activeUpdateId, setActiveUpdateId] = useState('');
@@ -230,6 +231,7 @@ export default function App() {
       if (Array.isArray(map.clients)) setClients(map.clients);
       if (Array.isArray(map.deliveries)) setDeliveries(map.deliveries);
       if (Array.isArray(map.warehouse)) setWarehouseItems(map.warehouse);
+      if (Array.isArray(map.missing_reports)) setMissingReports(map.missing_reports);
 
       setCloudStatus('synced');
       setCloudErrorMsg('');
@@ -299,6 +301,19 @@ export default function App() {
       saveKeyToCloud('warehouse', next);
       return next;
     });
+  };
+
+  const updateMissingReportsCloud = (updater) => {
+    setMissingReports((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      saveKeyToCloud('missing_reports', next);
+      return next;
+    });
+  };
+
+  const handleSendMissingReport = (report) => {
+    if (!currentUser || !report) return;
+    updateMissingReportsCloud((prev) => [report, ...prev]);
   };
 
   useEffect(() => {
@@ -642,6 +657,7 @@ export default function App() {
             deliveries={deliveries}
             onToggleDelivery={handleToggleDelivery}
             onUpdateDeliveryDetails={handleUpdateDeliveryDetails}
+            onSendMissingReport={handleSendMissingReport}
           />
         ) : (
           <OfficeView
@@ -657,6 +673,8 @@ export default function App() {
             setDeliveries={updateDeliveriesCloud}
             warehouseItems={warehouseItems}
             setWarehouseItems={updateWarehouseCloud}
+            missingReports={missingReports}
+            setMissingReports={updateMissingReportsCloud}
             onRestoreWarehouseFromDelivery={(del) => {
               const updObj = updates.find((u) => u.id === del.updateId);
               const cId = del.companyId || (updObj ? updObj.companyId : '');
@@ -779,15 +797,82 @@ function AgentView({
   clients,
   deliveries,
   onToggleDelivery,
-  onUpdateDeliveryDetails
+  onUpdateDeliveryDetails,
+  onSendMissingReport
 }) {
+  const [agentTab, setAgentTab] = useState('deliveries'); // 'deliveries' | 'clients'
   const [searchTerm, setSearchTerm] = useState('');
   const [viewingClientId, setViewingClientId] = useState(null);
   const [inventorySearch, setInventorySearch] = useState('');
+
+  // Stato tab "I Miei Clienti & Dotazioni"
+  const [clientsTabSearch, setClientsTabSearch] = useState('');
+  const [clientsTabCompanyFilter, setClientsTabCompanyFilter] = useState('');
+  const [selectedInventoryClientId, setSelectedInventoryClientId] = useState(null);
+  const [expandedClientCats, setExpandedClientCats] = useState({});
+  const [selectedMissingMap, setSelectedMissingMap] = useState({});
+  const [missingNotes, setMissingNotes] = useState('');
+  const [reportSentBanner, setReportSentBanner] = useState('');
+
   const activeCompany = useMemo(
     () => companies.find((c) => c.id === activeCompanyId) || null,
     [companies, activeCompanyId]
   );
+
+  const allMyClients = useMemo(() => {
+    return clients
+      .filter((c) => c.agentId === currentUser.id || c.agentId === currentUser.name)
+      .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'it', { sensitivity: 'base' }));
+  }, [clients, currentUser]);
+
+  const filteredMyClients = useMemo(() => {
+    const q = clientsTabSearch.trim().toLowerCase();
+    return allMyClients.filter((c) => {
+      const matchesQuery =
+        !q ||
+        (c.name || '').toLowerCase().includes(q) ||
+        (c.province || '').toLowerCase().includes(q);
+      const matchesCompany =
+        !clientsTabCompanyFilter ||
+        (Array.isArray(c.companyIds) && c.companyIds.includes(clientsTabCompanyFilter));
+      return matchesQuery && matchesCompany;
+    });
+  }, [allMyClients, clientsTabSearch, clientsTabCompanyFilter]);
+
+  const toggleMissingItem = (key, payload) => {
+    setSelectedMissingMap((prev) => {
+      const next = { ...prev };
+      if (next[key]) {
+        delete next[key];
+      } else {
+        next[key] = payload;
+      }
+      return next;
+    });
+  };
+
+  const handleSubmitMissingReport = (clientObj) => {
+    const items = Object.values(selectedMissingMap);
+    if (!clientObj || items.length === 0 || !onSendMissingReport) return;
+
+    onSendMissingReport({
+      id: 'miss_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
+      clientId: clientObj.id,
+      clientName: clientObj.name,
+      clientProvince: clientObj.province || '',
+      agentId: currentUser.id,
+      agentName: currentUser.name,
+      createdAt: new Date().toISOString(),
+      status: 'pending',
+      notes: missingNotes.trim(),
+      items
+    });
+
+    setSelectedMissingMap({});
+    setMissingNotes('');
+    setReportSentBanner(`Segnalazione inviata alla Sede (${items.length} elementi)!`);
+    setTimeout(() => setReportSentBanner(''), 4000);
+  };
 
   const availableYears = useMemo(() => {
     const yearsSet = new Set();
@@ -860,6 +945,45 @@ const agentClients = useMemo(() => {
         </div>
       </div>
 
+      {/* Selettore Tab superiore (mobile-friendly) */}
+      <div className="grid grid-cols-2 gap-2 bg-white p-1.5 rounded-2xl border border-slate-200 shadow-sm">
+        <button
+          type="button"
+          onClick={() => setAgentTab('deliveries')}
+          className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-all ${
+            agentTab === 'deliveries'
+              ? 'bg-indigo-600 text-white shadow-sm'
+              : 'text-slate-600 hover:bg-slate-50'
+          }`}
+        >
+          <ClipboardList className="w-4 h-4 flex-shrink-0" />
+          <span className="truncate">Consegne Aggiornamenti</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setAgentTab('clients')}
+          className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-all ${
+            agentTab === 'clients'
+              ? 'bg-indigo-600 text-white shadow-sm'
+              : 'text-slate-600 hover:bg-slate-50'
+          }`}
+        >
+          <Users className="w-4 h-4 flex-shrink-0" />
+          <span className="truncate">I Miei Clienti & Dotazioni</span>
+          <span
+            className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold ${
+              agentTab === 'clients'
+                ? 'bg-white/20 text-white'
+                : 'bg-slate-100 text-slate-600'
+            }`}
+          >
+            {allMyClients.length}
+          </span>
+        </button>
+      </div>
+
+      {agentTab === 'deliveries' && (
+        <>
       <div className="space-y-2">
         <h2 className="text-xs font-bold text-slate-500 uppercase tracking-wider">
           1. Seleziona Azienda Mandante
@@ -1306,6 +1430,447 @@ const agentClients = useMemo(() => {
           </div>
         );
       })()}
+        </>
+      )}
+
+      {agentTab === 'clients' && (() => {
+        const selectedClient = selectedInventoryClientId
+          ? allMyClients.find((c) => c.id === selectedInventoryClientId) || null
+          : null;
+        const missingCount = Object.keys(selectedMissingMap).length;
+
+        if (!selectedClient) {
+          return (
+            <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900">
+                    I Miei Clienti & Dotazioni ({filteredMyClients.length}
+                    {filteredMyClients.length !== allMyClients.length ? ` su ${allMyClients.length}` : ''})
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    Seleziona un cliente per consultare la dotazione completa e segnalare eventuali materiali mancanti alla Sede
+                  </p>
+                </div>
+              </div>
+
+              {/* Barra ricerca rapida e filtro azienda */}
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                <div className="relative sm:col-span-7">
+                  <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
+                  <input
+                    type="text"
+                    placeholder="Cerca per nome cliente o provincia..."
+                    value={clientsTabSearch}
+                    onChange={(e) => setClientsTabSearch(e.target.value)}
+                    className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+                <select
+                  value={clientsTabCompanyFilter}
+                  onChange={(e) => setClientsTabCompanyFilter(e.target.value)}
+                  className="sm:col-span-5 px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl font-medium text-slate-700"
+                >
+                  <option value="">Tutte le Aziende</option>
+                  {companies.map((comp) => (
+                    <option key={comp.id} value={comp.id}>
+                      Azienda: {comp.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {filteredMyClients.length === 0 ? (
+                <div className="py-10 text-center text-slate-400 text-sm">
+                  {allMyClients.length === 0
+                    ? 'Nessun cliente assegnato al tuo account.'
+                    : 'Nessun cliente corrisponde ai filtri di ricerca.'}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {filteredMyClients.map((cl) => {
+                    const clCompIds = Array.isArray(cl.companyIds) ? cl.companyIds : [];
+                    return (
+                      <button
+                        key={cl.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedInventoryClientId(cl.id);
+                          setExpandedClientCats({});
+                          setSelectedMissingMap({});
+                          setMissingNotes('');
+                          setReportSentBanner('');
+                        }}
+                        className="text-left p-3.5 rounded-xl border border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/30 transition-all space-y-2 shadow-2xs"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="font-bold text-sm text-slate-900 truncate">{cl.name}</div>
+                            <div className="text-[11px] text-slate-500 mt-0.5">
+                              Provincia: <strong className="text-slate-700">{cl.province || '-'}</strong>
+                            </div>
+                          </div>
+                          <span className="text-[11px] font-bold text-indigo-600 bg-indigo-50 px-2 py-1 rounded-lg border border-indigo-100 flex-shrink-0">
+                            Apri Dotazione →
+                          </span>
+                        </div>
+
+                        {clCompIds.length > 0 && (
+                          <div className="flex flex-wrap gap-1 pt-1">
+                            {clCompIds.map((cId) => {
+                              const compObj = companies.find((co) => co.id === cId);
+                              if (!compObj) return null;
+                              const cfg = cl.companyConfigs?.[cId] || {};
+                              const custom = cfg.customMaterials || cfg.fixedSupports;
+                              let badgeTxt = `${compObj.name}: ${cfg.quantity || 1} kit`;
+                              if (custom && typeof custom === 'object') {
+                                const activeCnt = Object.values(custom).filter((q) => Number(q) > 0).length;
+                                badgeTxt = `${compObj.name}: ${activeCnt} ${
+                                  activeCnt === 1 ? 'supporto' : 'supporti'
+                                }`;
+                              }
+                              return (
+                                <span
+                                  key={cId}
+                                  className="text-[10px] bg-slate-100 text-slate-700 font-semibold px-2 py-0.5 rounded border border-slate-200"
+                                >
+                                  {badgeTxt}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        }
+
+        // Scheda dettagliata del cliente selezionato con spunta "Mancante / Da reintegrare"
+        const selectedCompanyIds = Array.isArray(selectedClient.companyIds)
+          ? selectedClient.companyIds
+          : [];
+
+        return (
+          <div className="space-y-4 pb-44 sm:pb-36">
+            {/* Intestazione Scheda Cliente */}
+            <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedInventoryClientId(null);
+                    setSelectedMissingMap({});
+                    setMissingNotes('');
+                    setReportSentBanner('');
+                  }}
+                  className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl transition-colors flex-shrink-0"
+                >
+                  ← Indietro
+                </button>
+                <div className="min-w-0">
+                  <h2 className="font-bold text-base text-slate-900 truncate">
+                    {selectedClient.name}
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Prov. <strong className="text-slate-700">{selectedClient.province || '-'}</strong> •{' '}
+                    {selectedCompanyIds.length}{' '}
+                    {selectedCompanyIds.length === 1 ? 'azienda trattata' : 'aziende trattate'}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {reportSentBanner && (
+              <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 px-4 py-3 rounded-2xl text-xs font-bold flex items-center gap-2 shadow-xs">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
+                <span>{reportSentBanner}</span>
+              </div>
+            )}
+
+            {selectedCompanyIds.length === 0 ? (
+              <div className="bg-white p-8 rounded-2xl border border-slate-200 text-center text-slate-400 text-sm">
+                Nessuna azienda associata a questo cliente.
+              </div>
+            ) : (
+              selectedCompanyIds.map((compId) => {
+                const comp = companies.find((co) => co.id === compId);
+                if (!comp) return null;
+                const cfg = selectedClient.companyConfigs?.[compId] || {};
+                const custom = cfg.customMaterials || cfg.fixedSupports || {};
+                const allSupports =
+                  Array.isArray(comp.standardEquipment) && comp.standardEquipment.length > 0
+                    ? comp.standardEquipment
+                    : ['Catalogo', 'Mazzetta Laccati', 'Vetri'];
+
+                const possessedSupports = allSupports.filter((sName) => {
+                  const qty =
+                    custom[sName] !== undefined
+                      ? Number(custom[sName])
+                      : cfg.quantity !== undefined
+                      ? Number(cfg.quantity)
+                      : 1;
+                  return qty > 0;
+                });
+
+                return (
+                  <div
+                    key={compId}
+                    className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden"
+                  >
+                    <div className="px-4 py-3 bg-slate-900 text-white flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <span className="font-bold text-sm">{comp.name}</span>
+                        {comp.code && (
+                          <span className="text-[10px] bg-white/15 text-white px-1.5 py-0.5 rounded font-semibold uppercase">
+                            {comp.code}
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-xs text-slate-300 font-semibold">
+                        {possessedSupports.length}{' '}
+                        {possessedSupports.length === 1 ? 'supporto attivo' : 'supporti attivi'}
+                      </span>
+                    </div>
+
+                    <div className="p-3.5 sm:p-4 space-y-3">
+                      {possessedSupports.length === 0 ? (
+                        <div className="text-xs text-slate-400 italic py-2">
+                          Nessun supporto fisso registrato in possesso per questa azienda.
+                        </div>
+                      ) : (
+                        possessedSupports.map((supportName) => {
+                          const supportQty =
+                            custom[supportName] !== undefined
+                              ? Number(custom[supportName])
+                              : cfg.quantity !== undefined
+                              ? Number(cfg.quantity)
+                              : 1;
+
+                          const supMissingKey = `sup::${compId}::${supportName}`;
+                          const isSupMissing = Boolean(selectedMissingMap[supMissingKey]);
+
+                          const categories = Array.isArray(
+                            comp?.equipmentCatalogs?.[supportName]?.categories
+                          )
+                            ? comp.equipmentCatalogs[supportName].categories
+                            : [];
+                          const savedMap = cfg.supportDetails?.[supportName] || null;
+                          const isFinishActive = (finId) => {
+                            if (savedMap && savedMap[finId] !== undefined) return Boolean(savedMap[finId]);
+                            return true;
+                          };
+
+                          return (
+                            <div
+                              key={supportName}
+                              className={`rounded-xl border p-3 space-y-2.5 transition-colors ${
+                                isSupMissing
+                                  ? 'bg-rose-50/50 border-rose-300'
+                                  : 'bg-slate-50/70 border-slate-200'
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 flex-shrink-0">
+                                    {supportQty}x
+                                  </span>
+                                  <span className="text-xs sm:text-sm font-bold text-slate-900 truncate">
+                                    {supportName}
+                                  </span>
+                                </div>
+
+                                <label
+                                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer transition-colors ${
+                                    isSupMissing
+                                      ? 'bg-rose-600 text-white border-rose-600'
+                                      : 'bg-white text-slate-700 border-slate-300 hover:border-rose-400'
+                                  }`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={isSupMissing}
+                                    onChange={() =>
+                                      toggleMissingItem(supMissingKey, {
+                                        companyId: compId,
+                                        companyName: comp.name,
+                                        type: 'support',
+                                        supportName,
+                                        label: `${comp.name} → ${supportName} (Supporto completo)`
+                                      })
+                                    }
+                                    className="rounded text-rose-600 focus:ring-rose-500"
+                                  />
+                                  <span>Mancante / Da reintegrare</span>
+                                </label>
+                              </div>
+
+                              {/* Categorie espandibili del campionario con finiture attive */}
+                              {categories.length > 0 && (
+                                <div className="space-y-1.5 pt-1 border-t border-slate-200/80">
+                                  {categories.map((cat) => {
+                                    const allFins = Array.isArray(cat.finishes) ? cat.finishes : [];
+                                    const activeFins = allFins.filter((f) => isFinishActive(f.id));
+                                    if (activeFins.length === 0) return null;
+
+                                    const catExpandKey = `${compId}::${supportName}::${cat.id}`;
+                                    const isCatOpen = Boolean(expandedClientCats[catExpandKey]);
+                                    const missingInCatCount = activeFins.filter((f) =>
+                                      Boolean(
+                                        selectedMissingMap[
+                                          `fin::${compId}::${supportName}::${cat.id}::${f.id}`
+                                        ]
+                                      )
+                                    ).length;
+
+                                    return (
+                                      <div
+                                        key={cat.id}
+                                        className="bg-white rounded-lg border border-slate-200 overflow-hidden"
+                                      >
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setExpandedClientCats((prev) => ({
+                                              ...prev,
+                                              [catExpandKey]: !prev[catExpandKey]
+                                            }))
+                                          }
+                                          className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left hover:bg-slate-50"
+                                        >
+                                          <div className="flex items-center gap-2 min-w-0">
+                                            <span className="font-bold text-xs text-slate-800 truncate">
+                                              {cat.name}
+                                            </span>
+                                            <span className="text-[10px] bg-slate-100 text-slate-600 font-semibold px-2 py-0.5 rounded-full">
+                                              {activeFins.length} {activeFins.length === 1 ? 'finitura' : 'finiture'}
+                                            </span>
+                                            {missingInCatCount > 0 && (
+                                              <span className="text-[10px] bg-rose-100 text-rose-700 font-bold px-2 py-0.5 rounded-full border border-rose-200">
+                                                {missingInCatCount} da reintegrare
+                                              </span>
+                                            )}
+                                          </div>
+                                          <span className="text-[11px] font-semibold text-indigo-600 inline-flex items-center gap-1 flex-shrink-0">
+                                            <span>{isCatOpen ? 'Chiudi' : 'Vedi finiture'}</span>
+                                            {isCatOpen ? (
+                                              <ChevronUp className="w-3.5 h-3.5" />
+                                            ) : (
+                                              <ChevronDown className="w-3.5 h-3.5" />
+                                            )}
+                                          </span>
+                                        </button>
+
+                                        {isCatOpen && (
+                                          <div className="px-3 pb-2.5 pt-2 border-t border-slate-100 bg-slate-50/50 space-y-1.5">
+                                            {activeFins.map((fin) => {
+                                              const finKey = `fin::${compId}::${supportName}::${cat.id}::${fin.id}`;
+                                              const isFinMissing = Boolean(selectedMissingMap[finKey]);
+                                              return (
+                                                <div
+                                                  key={fin.id}
+                                                  className={`px-2.5 py-1.5 rounded-lg border flex items-center justify-between gap-2 transition-colors ${
+                                                    isFinMissing
+                                                      ? 'bg-rose-50 border-rose-300'
+                                                      : 'bg-white border-slate-200'
+                                                  }`}
+                                                >
+                                                  <span className="text-xs font-semibold text-slate-800 truncate">
+                                                    {fin.name}
+                                                  </span>
+                                                  <label
+                                                    className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[10px] font-bold cursor-pointer flex-shrink-0 ${
+                                                      isFinMissing
+                                                        ? 'bg-rose-600 text-white border-rose-600'
+                                                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:border-rose-300'
+                                                    }`}
+                                                  >
+                                                    <input
+                                                      type="checkbox"
+                                                      checked={isFinMissing}
+                                                      onChange={() =>
+                                                        toggleMissingItem(finKey, {
+                                                          companyId: compId,
+                                                          companyName: comp.name,
+                                                          type: 'finish',
+                                                          supportName,
+                                                          categoryId: cat.id,
+                                                          categoryName: cat.name,
+                                                          finishId: fin.id,
+                                                          finishName: fin.name,
+                                                          label: `${comp.name} → ${supportName} → ${cat.name}: ${fin.name}`
+                                                        })
+                                                      }
+                                                      className="rounded text-rose-600 focus:ring-rose-500"
+                                                    />
+                                                    <span>Mancante / Da reintegrare</span>
+                                                  </label>
+                                                </div>
+                                              );
+                                            })}
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+
+            {/* Barra fissa in fondo alla scheda cliente */}
+            <div className="fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur border-t border-slate-200 shadow-2xl px-3 py-3 sm:px-6">
+              <div className="max-w-7xl mx-auto space-y-2.5">
+                <input
+                  type="text"
+                  placeholder="Note rapide per la Sede (es. Rovinato o mancante in esposizione)..."
+                  value={missingNotes}
+                  onChange={(e) => setMissingNotes(e.target.value)}
+                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="text-xs font-bold text-slate-700 flex items-center gap-2">
+                    <span
+                      className={`px-2.5 py-1 rounded-full border ${
+                        missingCount > 0
+                          ? 'bg-rose-50 text-rose-700 border-rose-200'
+                          : 'bg-slate-100 text-slate-500 border-slate-200'
+                      }`}
+                    >
+                      {missingCount}{' '}
+                      {missingCount === 1
+                        ? 'materiale mancante selezionato'
+                        : 'materiali mancanti selezionati'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={missingCount === 0}
+                    onClick={() => handleSubmitMissingReport(selectedClient)}
+                    className={`w-full sm:w-auto px-5 py-2.5 rounded-xl text-xs font-bold shadow-sm transition-colors ${
+                      missingCount > 0
+                        ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                        : 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                    }`}
+                  >
+                    Invia Segnalazione Mancanti a Sede
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
@@ -1668,13 +2233,17 @@ function OfficeView({
   setDeliveries,
   warehouseItems,
   setWarehouseItems,
+  missingReports = [],
+  setMissingReports,
   onRestoreWarehouseFromDelivery
 }) {
   const [activeTab, setActiveTab] = useState('dashboard');
 
   const activeAlertsCount = useMemo(
-    () => deliveries.filter((d) => d.delivered && d.alert && !d.alertResolved).length,
-    [deliveries]
+    () =>
+      deliveries.filter((d) => d.delivered && d.alert && !d.alertResolved).length +
+      missingReports.filter((r) => r.status !== 'resolved').length,
+    [deliveries, missingReports]
   );
   const lowStockWarehouseCount = useMemo(
     () => warehouseItems.filter((w) => Number(w.quantity) < 5).length,
@@ -1772,6 +2341,8 @@ function OfficeView({
           setClients={setClients}
           deliveries={deliveries}
           setDeliveries={setDeliveries}
+          missingReports={missingReports}
+          setMissingReports={setMissingReports}
         />
       )}
       {activeTab === 'clients' && (
@@ -2583,11 +3154,35 @@ function WarehouseManagerTab({ companies, updates, warehouseItems, setWarehouseI
   );
 }
 
-function AlertsTab({ agents, companies, updates, clients, setClients, deliveries, setDeliveries }) {
+function AlertsTab({
+  agents,
+  companies,
+  updates,
+  clients,
+  setClients,
+  deliveries,
+  setDeliveries,
+  missingReports = [],
+  setMissingReports
+}) {
   const alertDeliveries = deliveries.filter((d) => d.delivered && d.alert);
 
   const handleResolveAlert = (id) => {
     setDeliveries((prev) => prev.map((d) => (d.id === id ? { ...d, alertResolved: true } : d)));
+  };
+
+  const handleResolveMissingReport = (id) => {
+    if (!setMissingReports) return;
+    setMissingReports((prev) =>
+      prev.map((r) =>
+        r.id === id ? { ...r, status: 'resolved', resolvedAt: new Date().toISOString() } : r
+      )
+    );
+  };
+
+  const handleDeleteMissingReport = (id) => {
+    if (!setMissingReports) return;
+    setMissingReports((prev) => prev.filter((r) => r.id !== id));
   };
 
   const handleApplyQtyToClientMaster = (del) => {
@@ -2617,84 +3212,229 @@ function AlertsTab({ agents, companies, updates, clients, setClients, deliveries
   };
 
   return (
-    <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
-      <h3 className="font-bold text-slate-900 text-base">
-        Alert Materiali & Variazioni Quantità ({alertDeliveries.length})
-      </h3>
-      {alertDeliveries.length === 0 ? (
-        <p className="text-center py-8 text-slate-400 text-sm">Nessun alert aperto.</p>
-      ) : (
-        <div className="divide-y divide-slate-100">
-          {alertDeliveries.map((del) => {
-            const client = clients.find((c) => c.id === del.clientId);
-            const agent = agents.find((a) => a.id === del.agentId);
-            const update = updates.find((u) => u.id === del.updateId);
-            const company = companies.find((c) => c.id === (update ? update.companyId : del.companyId));
-            const deliveredQty = Number(del.quantity) || 1;
-            const currentMasterQty =
-              company && client?.companyConfigs?.[company.id]?.quantity
-                ? Number(client.companyConfigs[company.id].quantity)
-                : 1;
-
-            return (
-              <div key={del.id} className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="space-y-1">
-                  <div className="font-bold text-sm">
-                    {client?.name} ({client?.province}){' '}
-                    <span
-                      className={`text-[10px] px-2 py-0.5 rounded ml-1 ${
-                        del.alertResolved ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-800'
-                      }`}
-                    >
-                      {del.alertResolved ? 'Gestito' : 'Da Gestire'}
-                    </span>
-                  </div>
-                  <div className="text-xs text-slate-500">
-                    Agente: <strong>{agent?.name}</strong> | {company?.name} - {update?.title} | Consegnati:{' '}
-                    <strong>{deliveredQty} kit</strong>
-                  </div>
-                  {del.notes && (
-                    <div className="text-xs bg-amber-50 text-amber-900 p-2 rounded-lg border border-amber-200">
-                      {del.notes}
-                    </div>
-                  )}
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {currentMasterQty !== deliveredQty && (
-                    <button
-                      type="button"
-                      onClick={() => handleApplyQtyToClientMaster(del)}
-                      className="px-3 py-1.5 bg-indigo-600 text-white rounded-xl text-xs font-bold"
-                    >
-                      Aggiorna Anagrafica a {deliveredQty}
-                    </button>
-                  )}
-                  {!del.alertResolved && (
-                    <button
-                      type="button"
-                      onClick={() => handleResolveAlert(del.id)}
-                      className="px-3 py-1.5 bg-emerald-600 text-white rounded-xl text-xs font-bold"
-                    >
-                      Marca Evaso
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setDeliveries((prev) =>
-                        prev.map((d) => (d.id === del.id ? { ...d, alert: false } : d))
-                      )
-                    }
-                    className="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-            );
-          })}
+    <div className="space-y-6">
+      {/* Sezione 1: Segnalazioni Materiali / Campioni Mancanti dagli Agenti */}
+      <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-bold text-slate-900 text-base">
+              Segnalazioni Materiali / Campioni Mancanti ({missingReports.length})
+            </h3>
+            <p className="text-xs text-slate-400">
+              Richieste di reintegro supporti fissi e singole finiture inviate dagli agenti
+            </p>
+          </div>
+          {missingReports.some((r) => r.status !== 'resolved') && (
+            <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-rose-100 text-rose-700 border border-rose-200">
+              {missingReports.filter((r) => r.status !== 'resolved').length} da evadere
+            </span>
+          )}
         </div>
-      )}
+
+        {missingReports.length === 0 ? (
+          <p className="text-center py-6 text-slate-400 text-sm">
+            Nessuna segnalazione di materiali mancanti inviata dagli agenti.
+          </p>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {missingReports.map((rep) => {
+              const client = clients.find((c) => c.id === rep.clientId);
+              const agent = agents.find((a) => a.id === rep.agentId || a.name === rep.agentName);
+              const isResolved = rep.status === 'resolved';
+              const itemsList = Array.isArray(rep.items) ? rep.items : [];
+
+              // Raggruppa gli elementi mancanti per azienda
+              const byCompany = {};
+              itemsList.forEach((it) => {
+                const cKey = it.companyId || it.companyName || 'other';
+                if (!byCompany[cKey]) {
+                  const compObj = companies.find((c) => c.id === it.companyId);
+                  byCompany[cKey] = {
+                    companyName: compObj?.name || it.companyName || 'Azienda',
+                    items: []
+                  };
+                }
+                byCompany[cKey].items.push(it);
+              });
+
+              return (
+                <div
+                  key={rep.id}
+                  className={`py-4 flex flex-col sm:flex-row sm:items-start justify-between gap-3 ${
+                    isResolved ? 'opacity-75' : ''
+                  }`}
+                >
+                  <div className="space-y-2 flex-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-sm text-slate-900">
+                        {client?.name || rep.clientName || 'Cliente'}
+                        {(client?.province || rep.clientProvince) &&
+                          ` (${client?.province || rep.clientProvince})`}
+                      </span>
+                      <span
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                          isResolved
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : 'bg-rose-50 text-rose-700 border-rose-200'
+                        }`}
+                      >
+                        {isResolved ? 'Evaso / Consegnato' : 'Da Reintegrare'}
+                      </span>
+                    </div>
+
+                    <div className="text-xs text-slate-500 flex flex-wrap items-center gap-3">
+                      <span>
+                        Agente: <strong className="text-slate-700">{agent?.name || rep.agentName || '-'}</strong>
+                      </span>
+                      {rep.createdAt && (
+                        <span>Segnalato il: {formatDisplayDate(rep.createdAt)}</span>
+                      )}
+                      {isResolved && rep.resolvedAt && (
+                        <span className="text-emerald-600 font-semibold">
+                          Evaso il: {formatDisplayDate(rep.resolvedAt)}
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Elenco dettagliato per azienda dei supporti e singole finiture mancanti */}
+                    <div className="space-y-2 pt-1">
+                      {Object.entries(byCompany).map(([cKey, group]) => (
+                        <div
+                          key={cKey}
+                          className="bg-slate-50 p-2.5 rounded-xl border border-slate-200/80 space-y-1.5"
+                        >
+                          <div className="text-[11px] font-bold text-indigo-700">
+                            {group.companyName}
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {group.items.map((it, idx) => (
+                              <span
+                                key={idx}
+                                className="text-[11px] bg-white border border-rose-200 text-rose-800 px-2 py-0.5 rounded-lg font-semibold"
+                              >
+                                {it.type === 'support'
+                                  ? `Supporto completo: ${it.supportName}`
+                                  : `${it.supportName} → ${it.categoryName}: ${it.finishName}`}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {rep.notes && (
+                      <div className="text-xs bg-amber-50 text-amber-900 p-2.5 rounded-xl border border-amber-200">
+                        <strong>Note agente:</strong> {rep.notes}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2 flex-shrink-0">
+                    {!isResolved && (
+                      <button
+                        type="button"
+                        onClick={() => handleResolveMissingReport(rep.id)}
+                        className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-xs transition-colors"
+                      >
+                        Evaso / Consegnato
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteMissingReport(rep.id)}
+                      className="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg"
+                      title="Elimina segnalazione"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Sezione 2: Alert Materiali & Variazioni Quantità */}
+      <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
+        <h3 className="font-bold text-slate-900 text-base">
+          Alert Materiali & Variazioni Quantità ({alertDeliveries.length})
+        </h3>
+        {alertDeliveries.length === 0 ? (
+          <p className="text-center py-8 text-slate-400 text-sm">Nessun alert aperto.</p>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {alertDeliveries.map((del) => {
+              const client = clients.find((c) => c.id === del.clientId);
+              const agent = agents.find((a) => a.id === del.agentId);
+              const update = updates.find((u) => u.id === del.updateId);
+              const company = companies.find((c) => c.id === (update ? update.companyId : del.companyId));
+              const deliveredQty = Number(del.quantity) || 1;
+              const currentMasterQty =
+                company && client?.companyConfigs?.[company.id]?.quantity
+                  ? Number(client.companyConfigs[company.id].quantity)
+                  : 1;
+
+              return (
+                <div key={del.id} className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="font-bold text-sm">
+                      {client?.name} ({client?.province}){' '}
+                      <span
+                        className={`text-[10px] px-2 py-0.5 rounded ml-1 ${
+                          del.alertResolved ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-800'
+                        }`}
+                      >
+                        {del.alertResolved ? 'Gestito' : 'Da Gestire'}
+                      </span>
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      Agente: <strong>{agent?.name}</strong> | {company?.name} - {update?.title} | Consegnati:{' '}
+                      <strong>{deliveredQty} kit</strong>
+                    </div>
+                    {del.notes && (
+                      <div className="text-xs bg-amber-50 text-amber-900 p-2 rounded-lg border border-amber-200">
+                        {del.notes}
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {currentMasterQty !== deliveredQty && (
+                      <button
+                        type="button"
+                        onClick={() => handleApplyQtyToClientMaster(del)}
+                        className="px-3 py-1.5 bg-indigo-600 text-white rounded-xl text-xs font-bold"
+                      >
+                        Aggiorna Anagrafica a {deliveredQty}
+                      </button>
+                    )}
+                    {!del.alertResolved && (
+                      <button
+                        type="button"
+                        onClick={() => handleResolveAlert(del.id)}
+                        className="px-3 py-1.5 bg-emerald-600 text-white rounded-xl text-xs font-bold"
+                      >
+                        Marca Evaso
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDeliveries((prev) =>
+                          prev.map((d) => (d.id === del.id ? { ...d, alert: false } : d))
+                        )
+                      }
+                      className="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
