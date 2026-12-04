@@ -146,6 +146,30 @@ function isContentItemApplicableForClient(item, clientObj, companyObj) {
   return !isNaN(qty) && qty > 0;
 }
 
+function getClientFinishQty(compCfg, supportName, supportQty, finId) {
+  const sQty = Math.max(0, Number(supportQty) || 0);
+  if (sQty <= 0) return 0;
+
+  const detailsRoot = compCfg?.supportDetails;
+  const detailsKey =
+    detailsRoot &&
+    Object.keys(detailsRoot).find(
+      (k) => k.trim().toLowerCase() === (supportName || '').trim().toLowerCase()
+    );
+  const savedMap = detailsKey ? detailsRoot[detailsKey] : null;
+
+  if (savedMap && savedMap[finId] !== undefined) {
+    const raw = savedMap[finId];
+    if (typeof raw === 'boolean') {
+      return raw ? sQty : 0;
+    }
+    const parsed = Number(raw);
+    return isNaN(parsed) ? sQty : Math.max(0, Math.min(sQty, parsed));
+  }
+
+  return sQty;
+}
+
 export default function App() {
   const [cloudStatus, setCloudStatus] = useState('connecting');
   const [cloudErrorMsg, setCloudErrorMsg] = useState('');
@@ -845,15 +869,48 @@ function AgentView({
       if (next[key]) {
         delete next[key];
       } else {
-        next[key] = payload;
+        next[key] = { ...payload, missingQty: payload.missingQty || 1 };
       }
       return next;
     });
   };
 
+  const updateMissingItemQty = (key, delta, maxQty) => {
+    setSelectedMissingMap((prev) => {
+      const curr = prev[key];
+      if (!curr) return prev;
+      const nextQty = Math.max(1, Math.min(maxQty, (Number(curr.missingQty) || 1) + delta));
+      return {
+        ...prev,
+        [key]: {
+          ...curr,
+          missingQty: nextQty
+        }
+      };
+    });
+  };
+
   const handleSubmitMissingReport = (clientObj) => {
-    const items = Object.values(selectedMissingMap);
-    if (!clientObj || items.length === 0 || !onSendMissingReport) return;
+    const rawItems = Object.values(selectedMissingMap);
+    if (!clientObj || rawItems.length === 0 || !onSendMissingReport) return;
+
+    const normalizedItems = rawItems.map((it) => {
+      const missingQty = Math.max(1, Number(it.missingQty) || 1);
+      const maxQty = Math.max(missingQty, Number(it.maxQty) || 1);
+      const suffix = maxQty > 1 ? ` (su ${maxQty} in dotazione)` : '';
+      const label =
+        it.type === 'support'
+          ? `${missingQty}x ${it.companyName} → ${it.supportName}${suffix || ' (Supporto completo)'}`
+          : `${missingQty}x ${it.companyName} → ${it.supportName} → ${it.categoryName}: ${it.finishName}${suffix}`;
+      return {
+        ...it,
+        missingQty,
+        maxQty,
+        label
+      };
+    });
+
+    const totalMissingPieces = normalizedItems.reduce((sum, it) => sum + it.missingQty, 0);
 
     onSendMissingReport({
       id: 'miss_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
@@ -865,12 +922,17 @@ function AgentView({
       createdAt: new Date().toISOString(),
       status: 'pending',
       notes: missingNotes.trim(),
-      items
+      totalMissingPieces,
+      items: normalizedItems
     });
 
     setSelectedMissingMap({});
     setMissingNotes('');
-    setReportSentBanner(`Segnalazione inviata alla Sede (${items.length} elementi)!`);
+    setReportSentBanner(
+      `Segnalazione inviata alla Sede (${normalizedItems.length} ${
+        normalizedItems.length === 1 ? 'voce' : 'voci'
+      }, ${totalMissingPieces} ${totalMissingPieces === 1 ? 'pezzo' : 'pezzi'})!`
+    );
     setTimeout(() => setReportSentBanner(''), 4000);
   };
 
@@ -1651,18 +1713,14 @@ const agentClients = useMemo(() => {
                               : 1;
 
                           const supMissingKey = `sup::${compId}::${supportName}`;
-                          const isSupMissing = Boolean(selectedMissingMap[supMissingKey]);
+                          const supMissingEntry = selectedMissingMap[supMissingKey];
+                          const isSupMissing = Boolean(supMissingEntry);
 
                           const categories = Array.isArray(
                             comp?.equipmentCatalogs?.[supportName]?.categories
                           )
                             ? comp.equipmentCatalogs[supportName].categories
                             : [];
-                          const savedMap = cfg.supportDetails?.[supportName] || null;
-                          const isFinishActive = (finId) => {
-                            if (savedMap && savedMap[finId] !== undefined) return Boolean(savedMap[finId]);
-                            return true;
-                          };
 
                           return (
                             <div
@@ -1683,29 +1741,57 @@ const agentClients = useMemo(() => {
                                   </span>
                                 </div>
 
-                                <label
-                                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer transition-colors ${
-                                    isSupMissing
-                                      ? 'bg-rose-600 text-white border-rose-600'
-                                      : 'bg-white text-slate-700 border-slate-300 hover:border-rose-400'
-                                  }`}
-                                >
-                                  <input
-                                    type="checkbox"
-                                    checked={isSupMissing}
-                                    onChange={() =>
-                                      toggleMissingItem(supMissingKey, {
-                                        companyId: compId,
-                                        companyName: comp.name,
-                                        type: 'support',
-                                        supportName,
-                                        label: `${comp.name} → ${supportName} (Supporto completo)`
-                                      })
-                                    }
-                                    className="rounded text-rose-600 focus:ring-rose-500"
-                                  />
-                                  <span>Mancante / Da reintegrare</span>
-                                </label>
+                                <div className="flex items-center flex-wrap gap-1.5">
+                                  <label
+                                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer transition-colors ${
+                                      isSupMissing
+                                        ? 'bg-rose-600 text-white border-rose-600'
+                                        : 'bg-white text-slate-700 border-slate-300 hover:border-rose-400'
+                                    }`}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={isSupMissing}
+                                      onChange={() =>
+                                        toggleMissingItem(supMissingKey, {
+                                          companyId: compId,
+                                          companyName: comp.name,
+                                          type: 'support',
+                                          supportName,
+                                          missingQty: 1,
+                                          maxQty: supportQty,
+                                          label: `${comp.name} → ${supportName} (Supporto completo)`
+                                        })
+                                      }
+                                      className="rounded text-rose-600 focus:ring-rose-500"
+                                    />
+                                    <span>Mancante / Da reintegrare</span>
+                                  </label>
+
+                                  {isSupMissing && supportQty > 1 && (
+                                    <div className="inline-flex items-center bg-white border border-rose-300 rounded-lg overflow-hidden text-xs">
+                                      <button
+                                        type="button"
+                                        onClick={() => updateMissingItemQty(supMissingKey, -1, supportQty)}
+                                        className="px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold"
+                                        title="Diminuisci pezzi mancanti"
+                                      >
+                                        -
+                                      </button>
+                                      <span className="px-2 font-black text-rose-800 text-[11px]">
+                                        {supMissingEntry.missingQty || 1}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => updateMissingItemQty(supMissingKey, 1, supportQty)}
+                                        className="px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold"
+                                        title="Aumenta pezzi mancanti"
+                                      >
+                                        +
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
                               </div>
 
                               {/* Categorie espandibili del campionario con finiture attive */}
@@ -1713,7 +1799,9 @@ const agentClients = useMemo(() => {
                                 <div className="space-y-1.5 pt-1 border-t border-slate-200/80">
                                   {categories.map((cat) => {
                                     const allFins = Array.isArray(cat.finishes) ? cat.finishes : [];
-                                    const activeFins = allFins.filter((f) => isFinishActive(f.id));
+                                    const activeFins = allFins.filter(
+                                      (f) => getClientFinishQty(cfg, supportName, supportQty, f.id) > 0
+                                    );
                                     if (activeFins.length === 0) return null;
 
                                     const catExpandKey = `${compId}::${supportName}::${cat.id}`;
@@ -1767,47 +1855,90 @@ const agentClients = useMemo(() => {
                                         {isCatOpen && (
                                           <div className="px-3 pb-2.5 pt-2 border-t border-slate-100 bg-slate-50/50 space-y-1.5">
                                             {activeFins.map((fin) => {
+                                              const finQty = getClientFinishQty(
+                                                cfg,
+                                                supportName,
+                                                supportQty,
+                                                fin.id
+                                              );
                                               const finKey = `fin::${compId}::${supportName}::${cat.id}::${fin.id}`;
-                                              const isFinMissing = Boolean(selectedMissingMap[finKey]);
+                                              const finMissingEntry = selectedMissingMap[finKey];
+                                              const isFinMissing = Boolean(finMissingEntry);
                                               return (
                                                 <div
                                                   key={fin.id}
-                                                  className={`px-2.5 py-1.5 rounded-lg border flex items-center justify-between gap-2 transition-colors ${
+                                                  className={`px-2.5 py-1.5 rounded-lg border flex flex-wrap items-center justify-between gap-2 transition-colors ${
                                                     isFinMissing
                                                       ? 'bg-rose-50 border-rose-300'
                                                       : 'bg-white border-slate-200'
                                                   }`}
                                                 >
-                                                  <span className="text-xs font-semibold text-slate-800 truncate">
-                                                    {fin.name}
-                                                  </span>
-                                                  <label
-                                                    className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[10px] font-bold cursor-pointer flex-shrink-0 ${
-                                                      isFinMissing
-                                                        ? 'bg-rose-600 text-white border-rose-600'
-                                                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:border-rose-300'
-                                                    }`}
-                                                  >
-                                                    <input
-                                                      type="checkbox"
-                                                      checked={isFinMissing}
-                                                      onChange={() =>
-                                                        toggleMissingItem(finKey, {
-                                                          companyId: compId,
-                                                          companyName: comp.name,
-                                                          type: 'finish',
-                                                          supportName,
-                                                          categoryId: cat.id,
-                                                          categoryName: cat.name,
-                                                          finishId: fin.id,
-                                                          finishName: fin.name,
-                                                          label: `${comp.name} → ${supportName} → ${cat.name}: ${fin.name}`
-                                                        })
-                                                      }
-                                                      className="rounded text-rose-600 focus:ring-rose-500"
-                                                    />
-                                                    <span>Mancante / Da reintegrare</span>
-                                                  </label>
+                                                  <div className="flex items-center gap-1.5 min-w-0">
+                                                    {finQty > 1 && (
+                                                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 flex-shrink-0">
+                                                        {finQty}x
+                                                      </span>
+                                                    )}
+                                                    <span className="text-xs font-semibold text-slate-800 truncate">
+                                                      {fin.name}
+                                                    </span>
+                                                  </div>
+
+                                                  <div className="flex items-center gap-1.5 flex-shrink-0">
+                                                    <label
+                                                      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[10px] font-bold cursor-pointer ${
+                                                        isFinMissing
+                                                          ? 'bg-rose-600 text-white border-rose-600'
+                                                          : 'bg-slate-50 text-slate-600 border-slate-200 hover:border-rose-300'
+                                                      }`}
+                                                    >
+                                                      <input
+                                                        type="checkbox"
+                                                        checked={isFinMissing}
+                                                        onChange={() =>
+                                                          toggleMissingItem(finKey, {
+                                                            companyId: compId,
+                                                            companyName: comp.name,
+                                                            type: 'finish',
+                                                            supportName,
+                                                            categoryId: cat.id,
+                                                            categoryName: cat.name,
+                                                            finishId: fin.id,
+                                                            finishName: fin.name,
+                                                            missingQty: 1,
+                                                            maxQty: finQty,
+                                                            label: `${comp.name} → ${supportName} → ${cat.name}: ${fin.name}`
+                                                          })
+                                                        }
+                                                        className="rounded text-rose-600 focus:ring-rose-500"
+                                                      />
+                                                      <span>Mancante / Da reintegrare</span>
+                                                    </label>
+
+                                                    {isFinMissing && finQty > 1 && (
+                                                      <div className="inline-flex items-center bg-white border border-rose-300 rounded-md overflow-hidden text-[11px]">
+                                                        <button
+                                                          type="button"
+                                                          onClick={() => updateMissingItemQty(finKey, -1, finQty)}
+                                                          className="px-1.5 py-0.5 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold"
+                                                          title="Diminuisci pezzi mancanti"
+                                                        >
+                                                          -
+                                                        </button>
+                                                        <span className="px-1.5 font-black text-rose-800">
+                                                          {finMissingEntry.missingQty || 1}
+                                                        </span>
+                                                        <button
+                                                          type="button"
+                                                          onClick={() => updateMissingItemQty(finKey, 1, finQty)}
+                                                          className="px-1.5 py-0.5 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold"
+                                                          title="Aumenta pezzi mancanti"
+                                                        >
+                                                          +
+                                                        </button>
+                                                      </div>
+                                                    )}
+                                                  </div>
                                                 </div>
                                               );
                                             })}
@@ -3307,16 +3438,28 @@ function AlertsTab({
                             {group.companyName}
                           </div>
                           <div className="flex flex-wrap gap-1.5">
-                            {group.items.map((it, idx) => (
-                              <span
-                                key={idx}
-                                className="text-[11px] bg-white border border-rose-200 text-rose-800 px-2 py-0.5 rounded-lg font-semibold"
-                              >
-                                {it.type === 'support'
-                                  ? `Supporto completo: ${it.supportName}`
-                                  : `${it.supportName} → ${it.categoryName}: ${it.finishName}`}
-                              </span>
-                            ))}
+                            {group.items.map((it, idx) => {
+                              const missingQty = Math.max(1, Number(it.missingQty) || 1);
+                              const maxQty = Math.max(missingQty, Number(it.maxQty) || 1);
+                              return (
+                                <span
+                                  key={idx}
+                                  className="text-[11px] bg-white border border-rose-200 text-rose-800 px-2 py-0.5 rounded-lg font-semibold inline-flex items-center gap-1"
+                                >
+                                  <span className="font-black text-rose-900">{missingQty}x</span>
+                                  <span>
+                                    {it.type === 'support'
+                                      ? `Supporto completo: ${it.supportName}`
+                                      : `${it.supportName} → ${it.categoryName}: ${it.finishName}`}
+                                  </span>
+                                  {maxQty > 1 && (
+                                    <span className="text-[10px] text-slate-500 font-medium">
+                                      (su {maxQty} in dotazione)
+                                    </span>
+                                  )}
+                                </span>
+                              );
+                            })}
                           </div>
                         </div>
                       ))}
@@ -3455,14 +3598,11 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
     return Array.isArray(cats) ? cats : [];
   };
 
-  const getSupportFinishState = (cfg, supportName, supportQty, finId) => {
-    if (Number(supportQty) <= 0) return false;
-    const savedMap = cfg?.supportDetails?.[supportName];
-    if (savedMap && savedMap[finId] !== undefined) {
-      return Boolean(savedMap[finId]);
-    }
-    return true;
-  };
+  const getSupportFinishQty = (cfg, supportName, supportQty, finId) =>
+    getClientFinishQty(cfg, supportName, supportQty, finId);
+
+  const getSupportFinishState = (cfg, supportName, supportQty, finId) =>
+    getSupportFinishQty(cfg, supportName, supportQty, finId) > 0;
 
   const getSupportSamplesCounts = (cfg, comp, supportName, supportQty) => {
     const categories = getSupportCategories(comp, supportName);
@@ -3707,13 +3847,14 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
       const currentFinMap = {};
       categories.forEach((cat) => {
         (cat.finishes || []).forEach((f) => {
-          currentFinMap[f.id] = getSupportFinishState(curr, supportName, currentSupportQty, f.id);
+          currentFinMap[f.id] = getSupportFinishQty(curr, supportName, currentSupportQty, f.id);
         });
       });
 
-      const nextFinMap = updaterFn(currentFinMap, categories);
-      const anySelected = Object.values(nextFinMap).some(Boolean);
-      const nextSupportQty = anySelected ? Math.max(1, currentSupportQty) : 0;
+      const targetMax = Math.max(1, currentSupportQty);
+      const nextFinMap = updaterFn(currentFinMap, categories, targetMax);
+      const anySelected = Object.values(nextFinMap).some((v) => Number(v) > 0 || v === true);
+      const nextSupportQty = anySelected ? targetMax : 0;
       const updatedCustom = { ...prevCustom, [supportName]: nextSupportQty };
       const maxQty = Math.max(1, ...Object.values(updatedCustom).map((q) => Number(q) || 0));
 
@@ -3737,9 +3878,9 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
   const handleToggleSampleCategory = (setter, compId, supportName, category) => {
     const finishes = Array.isArray(category.finishes) ? category.finishes : [];
     if (finishes.length === 0) return;
-    updateSupportFinishesMap(setter, compId, supportName, (currMap) => {
-      const allSelected = finishes.every((f) => Boolean(currMap[f.id]));
-      const nextVal = !allSelected;
+    updateSupportFinishesMap(setter, compId, supportName, (currMap, _cats, targetMax) => {
+      const allSelected = finishes.every((f) => Number(currMap[f.id]) > 0);
+      const nextVal = allSelected ? 0 : targetMax;
       const next = { ...currMap };
       finishes.forEach((f) => {
         next[f.id] = nextVal;
@@ -3749,18 +3890,26 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
   };
 
   const handleToggleSampleFinish = (setter, compId, supportName, finId) => {
-    updateSupportFinishesMap(setter, compId, supportName, (currMap) => ({
+    updateSupportFinishesMap(setter, compId, supportName, (currMap, _cats, targetMax) => ({
       ...currMap,
-      [finId]: !currMap[finId]
+      [finId]: Number(currMap[finId]) > 0 ? 0 : targetMax
+    }));
+  };
+
+  const handleSetSampleFinishQty = (setter, compId, supportName, finId, newQty) => {
+    updateSupportFinishesMap(setter, compId, supportName, (currMap, _cats, targetMax) => ({
+      ...currMap,
+      [finId]: Math.max(0, Math.min(targetMax, Number(newQty) || 0))
     }));
   };
 
   const handleSetAllSamplesInSupport = (setter, compId, supportName, value) => {
-    updateSupportFinishesMap(setter, compId, supportName, (currMap, categories) => {
+    updateSupportFinishesMap(setter, compId, supportName, (currMap, categories, targetMax) => {
       const next = { ...currMap };
+      const targetVal = value ? targetMax : 0;
       categories.forEach((cat) => {
         (cat.finishes || []).forEach((f) => {
-          next[f.id] = value;
+          next[f.id] = targetVal;
         });
       });
       return next;
@@ -4385,7 +4534,7 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
                     }
                     className="px-2.5 py-1 bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 rounded-lg text-[11px] font-bold transition-colors"
                   >
-                    Seleziona tutte
+                    {currentQty > 1 ? `Tutti al max (${currentQty})` : 'Seleziona tutte'}
                   </button>
                   <button
                     type="button"
@@ -4399,7 +4548,7 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
                     }
                     className="px-2.5 py-1 bg-white text-slate-600 border border-slate-200 hover:bg-slate-100 rounded-lg text-[11px] font-semibold transition-colors"
                   >
-                    Deseleziona tutte
+                    {currentQty > 1 ? 'Azzera tutti (0)' : 'Deseleziona tutte'}
                   </button>
                 </div>
                 <button
@@ -4499,14 +4648,70 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
                               Nessuna finitura in questa categoria.
                             </p>
                           ) : (
-                            <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                               {finishes.map((fin) => {
-                                const isChecked = getSupportFinishState(
+                                const finQty = getSupportFinishQty(
                                   cfg,
                                   samplesModal.supportName,
                                   currentQty,
                                   fin.id
                                 );
+                                const isChecked = finQty > 0;
+
+                                if (currentQty > 1) {
+                                  return (
+                                    <div
+                                      key={fin.id}
+                                      className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition-colors ${
+                                        isChecked
+                                          ? 'bg-white border-emerald-200 text-slate-800'
+                                          : 'bg-slate-100/70 border-slate-200 text-slate-400'
+                                      }`}
+                                    >
+                                      <span className={`truncate ${!isChecked ? 'line-through' : ''}`}>
+                                        {fin.name}
+                                      </span>
+                                      <div className="inline-flex items-center border border-slate-200 rounded-md overflow-hidden flex-shrink-0 bg-white">
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            handleSetSampleFinishQty(
+                                              targetSetter,
+                                              samplesModal.compId,
+                                              samplesModal.supportName,
+                                              fin.id,
+                                              finQty - 1
+                                            )
+                                          }
+                                          className="px-2 py-0.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold"
+                                          title="Diminuisci quantità"
+                                        >
+                                          -
+                                        </button>
+                                        <span className="px-2 font-black text-slate-900 min-w-[24px] text-center">
+                                          {finQty}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            handleSetSampleFinishQty(
+                                              targetSetter,
+                                              samplesModal.compId,
+                                              samplesModal.supportName,
+                                              fin.id,
+                                              finQty + 1
+                                            )
+                                          }
+                                          className="px-2 py-0.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold"
+                                          title="Aumenta quantità"
+                                        >
+                                          +
+                                        </button>
+                                      </div>
+                                    </div>
+                                  );
+                                }
+
                                 return (
                                   <label
                                     key={fin.id}
@@ -4718,14 +4923,22 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
                                             </div>
                                           ) : (
                                             <div className="flex flex-wrap gap-1">
-                                              {activeFins.map((f) => (
-                                                <span
-                                                  key={f.id}
-                                                  className="text-[10px] bg-emerald-50 text-emerald-800 border border-emerald-200 px-1.5 py-0.5 rounded font-semibold"
-                                                >
-                                                  ✓ {f.name}
-                                                </span>
-                                              ))}
+                                              {activeFins.map((f) => {
+                                                const finQty = getSupportFinishQty(
+                                                  cfg,
+                                                  supportName,
+                                                  supportQty,
+                                                  f.id
+                                                );
+                                                return (
+                                                  <span
+                                                    key={f.id}
+                                                    className="text-[10px] bg-emerald-50 text-emerald-800 border border-emerald-200 px-1.5 py-0.5 rounded font-semibold"
+                                                  >
+                                                    ✓ {finQty > 1 ? `${finQty}x ` : ''}{f.name}
+                                                  </span>
+                                                );
+                                              })}
                                               {missingFins.map((f) => (
                                                 <span
                                                   key={f.id}
