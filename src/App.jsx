@@ -90,6 +90,62 @@ function matchItemNames(rawA, rawB) {
   return false;
 }
 
+function isContentItemApplicableForClient(item, clientObj, companyObj) {
+  const linked = item?.linkedEquipment ? String(item.linkedEquipment).trim() : '';
+  if (!linked) return true;
+  if (!clientObj) return false;
+
+  const compId = companyObj?.id;
+  if (!compId) return false;
+  const compCfg = clientObj.companyConfigs?.[compId];
+  const clientSupports = compCfg?.customMaterials || compCfg?.fixedSupports;
+  if (!clientSupports || typeof clientSupports !== 'object') return false;
+
+  if (linked.includes('→')) {
+    const [rawSupport, rawCategory] = linked.split('→').map((s) => s.trim());
+    if (!rawSupport || !rawCategory) return false;
+    const matchSupportKey = Object.keys(clientSupports).find(
+      (k) => k.trim().toLowerCase() === rawSupport.toLowerCase()
+    );
+    if (!matchSupportKey) return false;
+    const supportQty = Number(clientSupports[matchSupportKey]);
+    if (isNaN(supportQty) || supportQty <= 0) return false;
+
+    const catalogs = companyObj?.equipmentCatalogs;
+    const catalogKey =
+      catalogs &&
+      Object.keys(catalogs).find((k) => k.trim().toLowerCase() === rawSupport.toLowerCase());
+    const categories =
+      catalogKey && Array.isArray(catalogs[catalogKey]?.categories)
+        ? catalogs[catalogKey].categories
+        : [];
+    const catObj = categories.find(
+      (cat) => (cat.name || '').trim().toLowerCase() === rawCategory.toLowerCase()
+    );
+    if (!catObj) return false;
+
+    const finishes = Array.isArray(catObj.finishes) ? catObj.finishes : [];
+    if (finishes.length === 0) return true;
+
+    const detailsRoot = compCfg?.supportDetails;
+    const detailsKey =
+      detailsRoot &&
+      Object.keys(detailsRoot).find((k) => k.trim().toLowerCase() === rawSupport.toLowerCase());
+    const savedMap = detailsKey ? detailsRoot[detailsKey] : null;
+
+    return finishes.some((f) =>
+      savedMap && savedMap[f.id] !== undefined ? Boolean(savedMap[f.id]) : true
+    );
+  }
+
+  const matchKey = Object.keys(clientSupports).find(
+    (k) => k.trim().toLowerCase() === linked.toLowerCase()
+  );
+  if (!matchKey) return false;
+  const qty = Number(clientSupports[matchKey]);
+  return !isNaN(qty) && qty > 0;
+}
+
 export default function App() {
   const [cloudStatus, setCloudStatus] = useState('connecting');
   const [cloudErrorMsg, setCloudErrorMsg] = useState('');
@@ -282,25 +338,22 @@ export default function App() {
     return { success: false, error: 'Email o password non corretti. Riprova.' };
   };
 
-  const buildDefaultDeliveredMaterials = (updateObj, kitQuantity, customMatMap = null, clientObj = null) => {
+  const buildDefaultDeliveredMaterials = (
+    updateObj,
+    kitQuantity,
+    customMatMap = null,
+    clientObj = null,
+    companyObj = null
+  ) => {
     if (!updateObj || !Array.isArray(updateObj.contentItems) || updateObj.contentItems.length === 0) {
       return [];
     }
-    const compId = updateObj.companyId;
-    const compCfg = clientObj?.companyConfigs?.[compId];
-    const clientSupports = compCfg?.customMaterials || compCfg?.fixedSupports || null;
-
-    const applicableItems = updateObj.contentItems.filter((item) => {
-      const linked = item.linkedEquipment ? item.linkedEquipment.trim() : '';
-      if (!linked) return true;
-      if (!clientSupports || typeof clientSupports !== 'object') return false;
-      const matchKey = Object.keys(clientSupports).find(
-        (k) => k.trim().toLowerCase() === linked.toLowerCase()
-      );
-      if (!matchKey) return false;
-      const qty = Number(clientSupports[matchKey]);
-      return !isNaN(qty) && qty > 0;
-    });
+    const resolvedComp = companyObj || companies.find((c) => c.id === updateObj.companyId) || null;
+    const applicableItems = clientObj
+      ? updateObj.contentItems.filter((item) =>
+          isContentItemApplicableForClient(item, clientObj, resolvedComp)
+        )
+      : updateObj.contentItems;
 
     return applicableItems.map((item) => {
       const unitQty = Number(item.qty) || 1;
@@ -729,6 +782,12 @@ function AgentView({
   onUpdateDeliveryDetails
 }) {
   const [searchTerm, setSearchTerm] = useState('');
+  const [viewingClientId, setViewingClientId] = useState(null);
+  const [inventorySearch, setInventorySearch] = useState('');
+  const activeCompany = useMemo(
+    () => companies.find((c) => c.id === activeCompanyId) || null,
+    [companies, activeCompanyId]
+  );
 
   const availableYears = useMemo(() => {
     const yearsSet = new Set();
@@ -989,10 +1048,15 @@ const agentClients = useMemo(() => {
                   <ClientDeliveryRow
                     key={client.id}
                     client={client}
+                    activeCompany={activeCompany}
                     currentUpdate={currentUpdate}
                     delivery={delivery}
                     defaultTargetQty={defaultTargetQty}
                     customMaterialsConfig={customMaterialsConfig}
+                    onOpenInventory={() => {
+                      setInventorySearch('');
+                      setViewingClientId(client.id);
+                    }}
                     onToggle={() => onToggleDelivery(client.id, currentUpdate.id, defaultTargetQty)}
                     onSaveDetails={(qty, deliveredMaterials, notes, alert, dateIso) =>
                       onUpdateDeliveryDetails(
@@ -1012,16 +1076,248 @@ const agentClients = useMemo(() => {
           )}
         </div>
       )}
+
+      {/* Pop-up mobile-friendly Inventario Fisico / Dotazione Cliente */}
+      {viewingClientId && activeCompany && (() => {
+        const invClient = clients.find((c) => c.id === viewingClientId);
+        if (!invClient) return null;
+        const cfg = invClient.companyConfigs?.[activeCompany.id] || {};
+        const custom = cfg.customMaterials || cfg.fixedSupports || {};
+        const supports =
+          Array.isArray(activeCompany.standardEquipment) && activeCompany.standardEquipment.length > 0
+            ? activeCompany.standardEquipment
+            : ['Catalogo', 'Mazzetta Laccati', 'Vetri'];
+        const q = inventorySearch.trim().toLowerCase();
+
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+            onClick={() => setViewingClientId(null)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 shadow-2xl w-full max-w-xl max-h-[88vh] flex flex-col overflow-hidden"
+            >
+              <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 flex items-center justify-between bg-white">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <FolderOpen className="w-4 h-4 text-indigo-600 flex-shrink-0" />
+                    <h3 className="font-bold text-sm text-slate-900 truncate">
+                      Dotazione: {invClient.name}
+                    </h3>
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+                    {activeCompany.name} • Prov. {invClient.province || '-'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setViewingClientId(null)}
+                  className="w-8 h-8 flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 text-lg font-bold transition-colors"
+                  title="Chiudi"
+                  aria-label="Chiudi"
+                >
+                  ×
+                </button>
+              </div>
+
+              {/* Barra di ricerca rapida finiture/colori */}
+              <div className="px-4 sm:px-5 py-2.5 bg-slate-50 border-b border-slate-100">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-400" />
+                  <input
+                    type="text"
+                    placeholder="Cerca finitura o colore (es. Bianco, Rovere, Grigio)..."
+                    value={inventorySearch}
+                    onChange={(e) => setInventorySearch(e.target.value)}
+                    className="w-full pl-8 pr-8 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                  {inventorySearch && (
+                    <button
+                      type="button"
+                      onClick={() => setInventorySearch('')}
+                      className="absolute right-2.5 top-1.5 text-slate-400 hover:text-slate-700 font-bold text-sm"
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Corpo inventario */}
+              <div className="p-4 sm:p-5 overflow-y-auto space-y-3 flex-1 bg-slate-50/40">
+                {supports.map((supportName) => {
+                  const supportQty =
+                    custom[supportName] !== undefined
+                      ? Number(custom[supportName])
+                      : cfg.quantity !== undefined
+                      ? Number(cfg.quantity)
+                      : 1;
+                  const categories = Array.isArray(
+                    activeCompany?.equipmentCatalogs?.[supportName]?.categories
+                  )
+                    ? activeCompany.equipmentCatalogs[supportName].categories
+                    : [];
+
+                  const savedMap = cfg.supportDetails?.[supportName] || null;
+                  const isFinishActive = (finId) => {
+                    if (supportQty <= 0) return false;
+                    if (savedMap && savedMap[finId] !== undefined) return Boolean(savedMap[finId]);
+                    return true;
+                  };
+
+                  const totalFinishes = categories.reduce(
+                    (sum, cat) => sum + (Array.isArray(cat.finishes) ? cat.finishes.length : 0),
+                    0
+                  );
+                  const activeFinishesCount =
+                    supportQty <= 0
+                      ? 0
+                      : categories.reduce(
+                          (sum, cat) =>
+                            sum +
+                            (Array.isArray(cat.finishes)
+                              ? cat.finishes.filter((f) => isFinishActive(f.id)).length
+                              : 0),
+                          0
+                        );
+
+                  // Se c'è una ricerca attiva, filtra le categorie/finiture corrispondenti
+                  const matchingCategories = categories
+                    .map((cat) => {
+                      const fins = Array.isArray(cat.finishes) ? cat.finishes : [];
+                      const activeFins = fins.filter((f) => isFinishActive(f.id));
+                      const catMatches = !q || (cat.name || '').toLowerCase().includes(q);
+                      const filteredActiveFins = catMatches
+                        ? activeFins
+                        : activeFins.filter((f) => (f.name || '').toLowerCase().includes(q));
+                      return {
+                        cat,
+                        totalInCat: fins.length,
+                        activeCountInCat: activeFins.length,
+                        filteredActiveFins
+                      };
+                    })
+                    .filter((entry) => !q || entry.filteredActiveFins.length > 0);
+
+                  if (
+                    q &&
+                    !supportName.toLowerCase().includes(q) &&
+                    matchingCategories.length === 0
+                  ) {
+                    return null;
+                  }
+
+                  return (
+                    <div
+                      key={supportName}
+                      className={`p-3 rounded-xl border space-y-2 ${
+                        supportQty > 0
+                          ? 'bg-white border-slate-200 shadow-2xs'
+                          : 'bg-slate-100/70 border-slate-200 opacity-75'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[11px] font-bold border flex-shrink-0 ${
+                              supportQty > 0
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : 'bg-rose-50 text-rose-600 border-rose-200'
+                            }`}
+                          >
+                            {supportQty > 0 ? `${supportQty}x` : 'Assente'}
+                          </span>
+                          <span
+                            className={`text-xs font-bold truncate ${
+                              supportQty > 0 ? 'text-slate-900' : 'text-slate-400 line-through'
+                            }`}
+                          >
+                            {supportName}
+                          </span>
+                        </div>
+                        {totalFinishes > 0 && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-100 flex-shrink-0">
+                            {activeFinishesCount}/{totalFinishes} finiture
+                          </span>
+                        )}
+                      </div>
+
+                      {categories.length > 0 && (
+                        <div className="space-y-2 pt-1.5 border-t border-slate-100">
+                          {supportQty <= 0 ? (
+                            <p className="text-[11px] text-rose-600 italic">
+                              Supporto non presente in showroom.
+                            </p>
+                          ) : matchingCategories.length === 0 ? (
+                            <p className="text-[11px] text-slate-400 italic">
+                              Nessuna finitura presente corrispondente a "{inventorySearch}".
+                            </p>
+                          ) : (
+                            matchingCategories.map(
+                              ({ cat, totalInCat, activeCountInCat, filteredActiveFins }) => (
+                                <div
+                                  key={cat.id}
+                                  className="bg-slate-50 p-2.5 rounded-lg border border-slate-200/80 space-y-1.5"
+                                >
+                                  <div className="flex items-center justify-between text-[11px]">
+                                    <span className="font-bold text-slate-700">{cat.name}</span>
+                                    <span className="text-[10px] font-semibold text-slate-500">
+                                      {activeCountInCat}/{totalInCat} presenti
+                                    </span>
+                                  </div>
+                                  {filteredActiveFins.length === 0 ? (
+                                    <p className="text-[10px] text-slate-400 italic">
+                                      Nessuna finitura presente in questa categoria
+                                    </p>
+                                  ) : (
+                                    <div className="flex flex-wrap gap-1">
+                                      {filteredActiveFins.map((f) => (
+                                        <span
+                                          key={f.id}
+                                          className="text-[10px] bg-white text-emerald-800 border border-emerald-200 px-1.5 py-0.5 rounded font-semibold"
+                                        >
+                                          ✓ {f.name}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              )
+                            )
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="px-4 sm:px-5 py-3 border-t border-slate-100 bg-slate-50 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setViewingClientId(null)}
+                  className="w-full sm:w-auto px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl transition-colors"
+                >
+                  Chiudi
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
 
 function ClientDeliveryRow({
   client,
+  activeCompany,
   currentUpdate,
   delivery,
   defaultTargetQty,
   customMaterialsConfig,
+  onOpenInventory,
   onToggle,
   onSaveDetails
 }) {
@@ -1033,34 +1329,13 @@ function ClientDeliveryRow({
   const [customDateLocal, setCustomDateLocal] = useState('');
   const [savedBadge, setSavedBadge] = useState(false);
 
-  // Filtra i materiali dell'aggiornamento:
-  // Le righe vincolate a un supporto fisso (es. "Vetri") vengono nascoste/escluse
-  // se il cliente ha quantità 0 o non possiede quel supporto per l'azienda selezionata.
+  // Filtra i materiali dell'aggiornamento in base ai supporti fissi e alle categorie attive del cliente
   const applicableContentItems = useMemo(() => {
     if (!currentUpdate || !Array.isArray(currentUpdate.contentItems)) return [];
-    const compId = currentUpdate.companyId;
-    const compCfg = client?.companyConfigs?.[compId];
-    const clientSupports = compCfg?.customMaterials || compCfg?.fixedSupports;
-
-    return currentUpdate.contentItems.filter((item) => {
-      const linked = item.linkedEquipment ? item.linkedEquipment.trim() : '';
-      if (!linked) return true; // Non vincolato: visibile per tutti
-
-      if (!clientSupports || typeof clientSupports !== 'object') {
-        return false; // Il cliente non ha supporti per questa azienda
-      }
-
-      const matchKey = Object.keys(clientSupports).find(
-        (k) => k.trim().toLowerCase() === linked.toLowerCase()
-      );
-      if (!matchKey) {
-        return false; // Non possiede questo supporto
-      }
-
-      const qty = Number(clientSupports[matchKey]);
-      return !isNaN(qty) && qty > 0; // Escluso se ha quantità 0
-    });
-  }, [currentUpdate, client]);
+    return currentUpdate.contentItems.filter((item) =>
+      isContentItemApplicableForClient(item, client, activeCompany)
+    );
+  }, [currentUpdate, client, activeCompany]);
 
   const hasContentItems = applicableContentItems.length > 0;
 
@@ -1185,6 +1460,15 @@ function ClientDeliveryRow({
               <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-100">
                 Spettanti: {defaultTargetQty}
               </span>
+              <button
+                type="button"
+                onClick={onOpenInventory}
+                className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 hover:bg-indigo-100 text-slate-700 hover:text-indigo-700 border border-slate-200 inline-flex items-center gap-1 transition-colors"
+                title="Vedi inventario fisico in showroom"
+              >
+                <FolderOpen className="w-3 h-3" />
+                <span>Dotazione</span>
+              </button>
               {delivery?.alert && (
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
                   Alert Sede
@@ -1709,18 +1993,30 @@ function RequirementsTotalsTab({ companies, updates, clients, deliveries }) {
             </div>
             <div className="p-4 grid grid-cols-1 md:grid-cols-2 gap-4">
               {companyUpdates.map((upd) => {
+                const updItems = Array.isArray(upd.contentItems) ? upd.contentItems : [];
+                const eligibleClientsForUpdate =
+                  updItems.length > 0
+                    ? companyClients.filter((cl) =>
+                        updItems.some((item) => isContentItemApplicableForClient(item, cl, company))
+                      )
+                    : companyClients;
+                const updateExpectedKits = eligibleClientsForUpdate.reduce(
+                  (sum, cl) => sum + Math.max(1, Number(cl.companyConfigs?.[company.id]?.quantity) || 1),
+                  0
+                );
                 const delivKits = deliveries
                   .filter((d) => d.updateId === upd.id && d.delivered)
                   .reduce((sum, d) => sum + (Number(d.quantity) || 1), 0);
+
                 return (
-                  <div key={upd.id} className="border border-slate-200 rounded-xl p-4 bg-slate-50 space-y-2">
+                  <div key={upd.id} className="border border-slate-200 rounded-xl p-4 bg-slate-50 space-y-3">
                     <div className="font-bold text-sm">
                       {upd.title} ({upd.year || new Date().getFullYear()})
                     </div>
                     <div className="grid grid-cols-3 gap-2 text-center bg-white p-2 rounded-lg border border-slate-200 text-xs">
                       <div>
                         <div className="text-slate-400 font-bold">Necessari</div>
-                        <div className="font-black">{totalExpected}</div>
+                        <div className="font-black">{updateExpectedKits}</div>
                       </div>
                       <div>
                         <div className="text-emerald-600 font-bold">Consegnati</div>
@@ -1729,10 +2025,74 @@ function RequirementsTotalsTab({ companies, updates, clients, deliveries }) {
                       <div>
                         <div className="text-amber-600 font-bold">Mancanti</div>
                         <div className="font-black text-amber-600">
-                          {Math.max(0, totalExpected - delivKits)}
+                          {Math.max(0, updateExpectedKits - delivKits)}
                         </div>
                       </div>
                     </div>
+
+                    {updItems.length > 0 && (
+                      <div className="bg-white rounded-lg border border-slate-200 p-2.5 space-y-1.5">
+                        <div className="text-[10px] font-bold text-slate-500 uppercase">
+                          Fabbisogno Materiali (filtrato per dotazione):
+                        </div>
+                        <div className="divide-y divide-slate-100">
+                          {updItems.map((item) => {
+                            const applicableClients = companyClients.filter((cl) =>
+                              isContentItemApplicableForClient(item, cl, company)
+                            );
+                            const unitQty = Number(item.qty) || 1;
+                            const neededMatQty = applicableClients.reduce((sum, cl) => {
+                              const clCfg = cl.companyConfigs?.[company.id] || {};
+                              const baseQty = Math.max(1, Number(clCfg.quantity) || 1);
+                              const customVal = clCfg.customMaterials?.[item.name];
+                              return sum + (customVal !== undefined ? Number(customVal) : unitQty * baseQty);
+                            }, 0);
+                            const deliveredMatQty = deliveries
+                              .filter((d) => d.updateId === upd.id && d.delivered)
+                              .reduce((sum, d) => {
+                                const foundMat = d.deliveredMaterials?.find(
+                                  (m) => m.id === item.id || m.name === item.name
+                                );
+                                return sum + (foundMat ? Number(foundMat.deliveredQty) || 0 : 0);
+                              }, 0);
+                            const missingMatQty = Math.max(0, neededMatQty - deliveredMatQty);
+
+                            return (
+                              <div
+                                key={item.id}
+                                className="py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                              >
+                                <div className="flex items-center flex-wrap gap-1 min-w-0">
+                                  <span className="font-bold text-slate-800">{item.name}</span>
+                                  {item.linkedEquipment && (
+                                    <span className="text-[9px] bg-amber-50 text-amber-900 border border-amber-200 px-1.5 py-0.2 rounded font-bold">
+                                      🔗 {item.linkedEquipment}
+                                    </span>
+                                  )}
+                                  <span className="text-[10px] text-slate-400">
+                                    ({applicableClients.length}/{companyClients.length} clienti)
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-2 font-bold flex-shrink-0">
+                                  <span className="text-slate-700" title="Necessari">
+                                    Nec: {neededMatQty}
+                                  </span>
+                                  <span className="text-emerald-600" title="Consegnati">
+                                    Cons: {deliveredMatQty}
+                                  </span>
+                                  <span
+                                    className={missingMatQty > 0 ? 'text-amber-600' : 'text-slate-400'}
+                                    title="Mancanti"
+                                  >
+                                    Manc: {missingMatQty}
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -2350,6 +2710,42 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
     return DEFAULT_EQUIPMENT;
   };
 
+  const getSupportCategories = (comp, supportName) => {
+    const cats = comp?.equipmentCatalogs?.[supportName]?.categories;
+    return Array.isArray(cats) ? cats : [];
+  };
+
+  const getSupportFinishState = (cfg, supportName, supportQty, finId) => {
+    if (Number(supportQty) <= 0) return false;
+    const savedMap = cfg?.supportDetails?.[supportName];
+    if (savedMap && savedMap[finId] !== undefined) {
+      return Boolean(savedMap[finId]);
+    }
+    return true;
+  };
+
+  const getSupportSamplesCounts = (cfg, comp, supportName, supportQty) => {
+    const categories = getSupportCategories(comp, supportName);
+    const total = categories.reduce(
+      (sum, cat) => sum + (Array.isArray(cat.finishes) ? cat.finishes.length : 0),
+      0
+    );
+    const active =
+      Number(supportQty) <= 0
+        ? 0
+        : categories.reduce(
+            (sum, cat) =>
+              sum +
+              (Array.isArray(cat.finishes)
+                ? cat.finishes.filter((f) =>
+                    getSupportFinishState(cfg, supportName, supportQty, f.id)
+                  ).length
+                : 0),
+            0
+          );
+    return { active, total, categories };
+  };
+
   // Stato form Nuovo Cliente
   const [name, setName] = useState('');
   const [province, setProvince] = useState('');
@@ -2362,6 +2758,13 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
   const [editProvince, setEditProvince] = useState('');
   const [editAgentId, setEditAgentId] = useState('');
   const [editCompanyConfigs, setEditCompanyConfigs] = useState({});
+
+  // Stato sotto-modale Dettaglio Campioni (categorie/finiture per supporto)
+  const [samplesModal, setSamplesModal] = useState(null); // { target: 'new' | 'edit', compId, supportName }
+  const [expandedSampleCats, setExpandedSampleCats] = useState({});
+
+  // Stato scheda riepilogativa sola lettura "Vedi Dotazione"
+  const [viewingClientId, setViewingClientId] = useState(null);
 
   // Filtri tabella clienti
   const [searchFilter, setSearchFilter] = useState('');
@@ -2405,7 +2808,8 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
         enabled: true,
         quantity: maxQty,
         customMaterials: custom,
-        fixedSupports: custom
+        fixedSupports: custom,
+        supportDetails: cfg.supportDetails && typeof cfg.supportDetails === 'object' ? cfg.supportDetails : {}
       };
     });
     return { activeCompanyIds, finalizedConfigs };
@@ -2482,7 +2886,8 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
         enabled: true,
         quantity: maxQty,
         customMaterials: custom,
-        fixedSupports: custom
+        fixedSupports: custom,
+        supportDetails: existingCfg?.supportDetails ? { ...existingCfg.supportDetails } : {}
       };
     });
     setEditCompanyConfigs(restored);
@@ -2495,6 +2900,7 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
       const allSupports = getCompanySupports(compObj);
       const prevCustom = curr.customMaterials || curr.fixedSupports || {};
       const parsed = Math.max(0, parseInt(val, 10) || 0);
+      const prevQty = prevCustom[supportName] !== undefined ? Number(prevCustom[supportName]) : 1;
 
       const updatedCustom = { ...prevCustom, [supportName]: parsed };
       allSupports.forEach((s) => {
@@ -2502,6 +2908,12 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
           updatedCustom[s] = curr.quantity !== undefined ? Math.max(0, Number(curr.quantity) || 0) : 1;
         }
       });
+
+      const nextSupportDetails = { ...(curr.supportDetails || {}) };
+      if (prevQty <= 0 && parsed >= 1) {
+        // Riattivando un supporto da 0 a >=1, tutte le finiture ripartono selezionate
+        delete nextSupportDetails[supportName];
+      }
 
       const maxQty = Math.max(1, ...Object.values(updatedCustom).map((q) => Number(q) || 0));
       return {
@@ -2511,7 +2923,8 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
           enabled: true,
           quantity: maxQty,
           customMaterials: updatedCustom,
-          fixedSupports: updatedCustom
+          fixedSupports: updatedCustom,
+          supportDetails: nextSupportDetails
         }
       };
     });
@@ -2527,15 +2940,94 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
     setter((prevConfigs) => ({
       ...prevConfigs,
       [compId]: {
+        ...(prevConfigs[compId] || {}),
         enabled: true,
         quantity: Math.max(1, targetQty),
         customMaterials: updatedCustom,
-        fixedSupports: updatedCustom
+        fixedSupports: updatedCustom,
+        supportDetails: targetQty >= 1 ? {} : prevConfigs[compId]?.supportDetails || {}
       }
     }));
   };
 
-  const renderCompanyConfigsGrid = (configsMap, setter) => (
+  const updateSupportFinishesMap = (setter, compId, supportName, updaterFn) => {
+    const compObj = companies.find((c) => c.id === compId);
+    const categories = getSupportCategories(compObj, supportName);
+
+    setter((prevConfigs) => {
+      const curr = prevConfigs[compId] || { enabled: true, quantity: 1 };
+      const prevCustom = curr.customMaterials || curr.fixedSupports || {};
+      const currentSupportQty =
+        prevCustom[supportName] !== undefined
+          ? Number(prevCustom[supportName])
+          : curr.quantity !== undefined
+          ? Number(curr.quantity)
+          : 1;
+
+      const currentFinMap = {};
+      categories.forEach((cat) => {
+        (cat.finishes || []).forEach((f) => {
+          currentFinMap[f.id] = getSupportFinishState(curr, supportName, currentSupportQty, f.id);
+        });
+      });
+
+      const nextFinMap = updaterFn(currentFinMap, categories);
+      const anySelected = Object.values(nextFinMap).some(Boolean);
+      const nextSupportQty = anySelected ? Math.max(1, currentSupportQty) : 0;
+      const updatedCustom = { ...prevCustom, [supportName]: nextSupportQty };
+      const maxQty = Math.max(1, ...Object.values(updatedCustom).map((q) => Number(q) || 0));
+
+      return {
+        ...prevConfigs,
+        [compId]: {
+          ...curr,
+          enabled: true,
+          quantity: maxQty,
+          customMaterials: updatedCustom,
+          fixedSupports: updatedCustom,
+          supportDetails: {
+            ...(curr.supportDetails || {}),
+            [supportName]: nextFinMap
+          }
+        }
+      };
+    });
+  };
+
+  const handleToggleSampleCategory = (setter, compId, supportName, category) => {
+    const finishes = Array.isArray(category.finishes) ? category.finishes : [];
+    if (finishes.length === 0) return;
+    updateSupportFinishesMap(setter, compId, supportName, (currMap) => {
+      const allSelected = finishes.every((f) => Boolean(currMap[f.id]));
+      const nextVal = !allSelected;
+      const next = { ...currMap };
+      finishes.forEach((f) => {
+        next[f.id] = nextVal;
+      });
+      return next;
+    });
+  };
+
+  const handleToggleSampleFinish = (setter, compId, supportName, finId) => {
+    updateSupportFinishesMap(setter, compId, supportName, (currMap) => ({
+      ...currMap,
+      [finId]: !currMap[finId]
+    }));
+  };
+
+  const handleSetAllSamplesInSupport = (setter, compId, supportName, value) => {
+    updateSupportFinishesMap(setter, compId, supportName, (currMap, categories) => {
+      const next = { ...currMap };
+      categories.forEach((cat) => {
+        (cat.finishes || []).forEach((f) => {
+          next[f.id] = value;
+        });
+      });
+      return next;
+    });
+  };
+
+  const renderCompanyConfigsGrid = (configsMap, setter, targetMode) => (
     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
       {companies.map((comp) => {
         const cfg = configsMap[comp.id] || { enabled: false, quantity: 1, customMaterials: null };
@@ -2566,7 +3058,8 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
                           enabled: true,
                           quantity: 1,
                           customMaterials: cfg.customMaterials || initialCustom,
-                          fixedSupports: cfg.fixedSupports || initialCustom
+                          fixedSupports: cfg.fixedSupports || initialCustom,
+                          supportDetails: cfg.supportDetails || {}
                         }
                       }));
                     } else {
@@ -2632,16 +3125,23 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
                         ? cfg.quantity
                         : 1;
 
+                    const { active: activeSamples, total: totalSamples } = getSupportSamplesCounts(
+                      cfg,
+                      comp,
+                      supportName,
+                      currentVal
+                    );
+
                     return (
                       <div
                         key={supportName}
-                        className={`p-2 rounded-lg border flex items-center justify-between gap-2 shadow-2xs transition-colors ${
+                        className={`p-2 rounded-lg border flex flex-wrap items-center justify-between gap-2 shadow-2xs transition-colors ${
                           currentVal > 0
                             ? 'bg-white border-slate-200 text-slate-800'
                             : 'bg-slate-100/70 border-slate-200 text-slate-400'
                         }`}
                       >
-                        <div className="min-w-0 flex-1">
+                        <div className="min-w-0 flex-1 flex items-center flex-wrap gap-1.5">
                           <span
                             className={`font-semibold text-xs truncate ${
                               currentVal > 0 ? 'text-slate-800' : 'text-slate-400 line-through'
@@ -2650,6 +3150,31 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
                           >
                             {supportName}
                           </span>
+
+                          {totalSamples > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setExpandedSampleCats({});
+                                setSamplesModal({
+                                  target: targetMode,
+                                  compId: comp.id,
+                                  supportName
+                                });
+                              }}
+                              className={`text-[10px] px-2 py-0.5 rounded-md border font-bold inline-flex items-center gap-1 transition-colors ${
+                                activeSamples === totalSamples
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                                  : activeSamples > 0
+                                  ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+                                  : 'bg-slate-100 text-slate-500 border-slate-200 hover:bg-slate-200'
+                              }`}
+                              title="Seleziona categorie e finiture presenti in showroom"
+                            >
+                              <FolderOpen className="w-3 h-3" />
+                              <span>Dettaglio campioni ({activeSamples}/{totalSamples})</span>
+                            </button>
+                          )}
                         </div>
 
                         <div className="flex items-center space-x-1 flex-shrink-0">
@@ -2777,7 +3302,7 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
           <div className="text-xs font-bold text-slate-500 uppercase">
             Aziende Trattate & Supporti Fissi in Dotazione al Cliente:
           </div>
-          {renderCompanyConfigsGrid(companyConfigs, setCompanyConfigs)}
+          {renderCompanyConfigsGrid(companyConfigs, setCompanyConfigs, 'new')}
         </div>
 
         <button type="submit" className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-sm transition-colors">
@@ -2847,7 +3372,7 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
                 <div className="text-xs font-bold text-slate-500 uppercase">
                   Aziende Trattate & Supporti Fissi in Dotazione al Cliente:
                 </div>
-                {renderCompanyConfigsGrid(editCompanyConfigs, setEditCompanyConfigs)}
+                {renderCompanyConfigsGrid(editCompanyConfigs, setEditCompanyConfigs, 'edit')}
               </div>
             </div>
 
@@ -3003,7 +3528,27 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
                         })}
                       </div>
                     </td>
-                    <td className="p-3 text-right space-x-1">
+                    <td className="p-3 text-right space-x-1 whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => setViewingClientId(c.id)}
+                        className="p-1.5 text-slate-500 hover:text-emerald-600 hover:bg-emerald-50 rounded-lg inline-flex items-center"
+                        title="Vedi Dotazione"
+                        aria-label="Vedi Dotazione"
+                      >
+                        <svg
+                          className="w-4 h-4"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        >
+                          <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
+                          <circle cx="12" cy="12" r="3" />
+                        </svg>
+                      </button>
                       <button
                         type="button"
                         onClick={() => handleEditClient(c)}
@@ -3031,6 +3576,466 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
           </tbody>
         </table>
       </div>
+
+      {/* Sotto-modale Dettaglio Campioni per Categoria e Finitura */}
+      {samplesModal && (() => {
+        const isEditTarget = samplesModal.target === 'edit';
+        const targetConfigsMap = isEditTarget ? editCompanyConfigs : companyConfigs;
+        const targetSetter = isEditTarget ? setEditCompanyConfigs : setCompanyConfigs;
+        const comp = companies.find((co) => co.id === samplesModal.compId);
+        const cfg = targetConfigsMap[samplesModal.compId] || {};
+        const prevCustom = cfg.customMaterials || cfg.fixedSupports || {};
+        const currentQty =
+          prevCustom[samplesModal.supportName] !== undefined
+            ? Number(prevCustom[samplesModal.supportName])
+            : cfg.quantity !== undefined
+            ? Number(cfg.quantity)
+            : 1;
+
+        const { active: activeCount, total: totalCount, categories } = getSupportSamplesCounts(
+          cfg,
+          comp,
+          samplesModal.supportName,
+          currentQty
+        );
+
+        return (
+          <div
+            className="fixed inset-0 z-[60] bg-slate-900/65 backdrop-blur-xs flex items-center justify-center p-4"
+            onClick={() => setSamplesModal(null)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden"
+            >
+              <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-white">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <FolderOpen className="w-4 h-4 text-indigo-600 flex-shrink-0" />
+                    <h3 className="font-bold text-sm text-slate-900 truncate">
+                      Dettaglio campioni: {samplesModal.supportName}
+                    </h3>
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    {comp?.name || 'Azienda'} • {activeCount} su {totalCount} finiture presenti in showroom
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSamplesModal(null)}
+                  className="w-8 h-8 flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 text-lg font-bold transition-colors"
+                  title="Chiudi"
+                  aria-label="Chiudi"
+                >
+                  ×
+                </button>
+              </div>
+
+              <div className="px-5 py-2.5 bg-slate-50 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleSetAllSamplesInSupport(
+                        targetSetter,
+                        samplesModal.compId,
+                        samplesModal.supportName,
+                        true
+                      )
+                    }
+                    className="px-2.5 py-1 bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 rounded-lg text-[11px] font-bold transition-colors"
+                  >
+                    Seleziona tutte
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleSetAllSamplesInSupport(
+                        targetSetter,
+                        samplesModal.compId,
+                        samplesModal.supportName,
+                        false
+                      )
+                    }
+                    className="px-2.5 py-1 bg-white text-slate-600 border border-slate-200 hover:bg-slate-100 rounded-lg text-[11px] font-semibold transition-colors"
+                  >
+                    Deseleziona tutte
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const anyOpen = categories.some((cat) => expandedSampleCats[cat.id]);
+                    if (anyOpen) {
+                      setExpandedSampleCats({});
+                    } else {
+                      const allOpen = {};
+                      categories.forEach((cat) => {
+                        allOpen[cat.id] = true;
+                      });
+                      setExpandedSampleCats(allOpen);
+                    }
+                  }}
+                  className="text-[11px] text-indigo-600 hover:underline font-semibold"
+                >
+                  {categories.some((cat) => expandedSampleCats[cat.id])
+                    ? 'Comprimi tutte'
+                    : 'Espandi tutte'}
+                </button>
+              </div>
+
+              <div className="p-5 overflow-y-auto space-y-2.5 flex-1 bg-slate-50/40">
+                {categories.map((cat) => {
+                  const finishes = Array.isArray(cat.finishes) ? cat.finishes : [];
+                  const catActiveCount = finishes.filter((f) =>
+                    getSupportFinishState(cfg, samplesModal.supportName, currentQty, f.id)
+                  ).length;
+                  const allCatSelected = finishes.length > 0 && catActiveCount === finishes.length;
+                  const someCatSelected = catActiveCount > 0 && catActiveCount < finishes.length;
+                  const isCatExpanded = Boolean(expandedSampleCats[cat.id]);
+
+                  return (
+                    <div
+                      key={cat.id}
+                      className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden"
+                    >
+                      <div className="px-3.5 py-2.5 flex items-center justify-between gap-2 bg-white hover:bg-slate-50/60">
+                        <label className="flex items-center gap-2.5 cursor-pointer flex-1 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={allCatSelected}
+                            ref={(el) => {
+                              if (el) el.indeterminate = someCatSelected;
+                            }}
+                            onChange={() =>
+                              handleToggleSampleCategory(
+                                targetSetter,
+                                samplesModal.compId,
+                                samplesModal.supportName,
+                                cat
+                              )
+                            }
+                            className="rounded text-indigo-600 focus:ring-indigo-500"
+                          />
+                          <span className="font-bold text-xs text-slate-800 truncate">
+                            {cat.name}
+                          </span>
+                          <span
+                            className={`text-[10px] px-2 py-0.5 rounded-full font-bold border ${
+                              allCatSelected
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : someCatSelected
+                                ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                : 'bg-slate-100 text-slate-500 border-slate-200'
+                            }`}
+                          >
+                            {catActiveCount}/{finishes.length}
+                          </span>
+                        </label>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedSampleCats((prev) => ({
+                              ...prev,
+                              [cat.id]: !prev[cat.id]
+                            }))
+                          }
+                          className="px-2 py-1 text-[11px] font-semibold text-indigo-600 hover:bg-indigo-50 rounded-lg inline-flex items-center gap-1"
+                        >
+                          <span>{isCatExpanded ? 'Nascondi' : 'Finiture'}</span>
+                          {isCatExpanded ? (
+                            <ChevronUp className="w-3.5 h-3.5" />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
+
+                      {isCatExpanded && (
+                        <div className="px-3.5 pb-3 pt-2 border-t border-slate-100 bg-slate-50/50">
+                          {finishes.length === 0 ? (
+                            <p className="text-[11px] text-slate-400 italic">
+                              Nessuna finitura in questa categoria.
+                            </p>
+                          ) : (
+                            <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                              {finishes.map((fin) => {
+                                const isChecked = getSupportFinishState(
+                                  cfg,
+                                  samplesModal.supportName,
+                                  currentQty,
+                                  fin.id
+                                );
+                                return (
+                                  <label
+                                    key={fin.id}
+                                    className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors ${
+                                      isChecked
+                                        ? 'bg-white border-emerald-200 text-slate-800'
+                                        : 'bg-slate-100/70 border-slate-200 text-slate-400'
+                                    }`}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={isChecked}
+                                      onChange={() =>
+                                        handleToggleSampleFinish(
+                                          targetSetter,
+                                          samplesModal.compId,
+                                          samplesModal.supportName,
+                                          fin.id
+                                        )
+                                      }
+                                      className="rounded text-emerald-600 focus:ring-emerald-500"
+                                    />
+                                    <span className={`truncate ${!isChecked ? 'line-through' : ''}`}>
+                                      {fin.name}
+                                    </span>
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="px-5 py-3 border-t border-slate-100 bg-slate-50 flex items-center justify-end">
+                <button
+                  type="button"
+                  onClick={() => setSamplesModal(null)}
+                  className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-sm transition-colors"
+                >
+                  Conferma Selezione
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Scheda riepilogativa in sola lettura "Vedi Dotazione" */}
+      {viewingClientId && (() => {
+        const viewClient = clients.find((cl) => cl.id === viewingClientId);
+        if (!viewClient) return null;
+        const viewAgent = agents.find((a) => a.id === viewClient.agentId);
+        const clientCompanyIds = Array.isArray(viewClient.companyIds) ? viewClient.companyIds : [];
+
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+            onClick={() => setViewingClientId(null)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden"
+            >
+              <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-white">
+                <div className="min-w-0">
+                  <h3 className="font-bold text-sm text-slate-900 truncate">
+                    Dotazione Showroom: {viewClient.name}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Provincia: <strong className="text-slate-700">{viewClient.province || '-'}</strong> • Agente:{' '}
+                    <strong className="text-indigo-600">{viewAgent ? viewAgent.name : '-'}</strong> •{' '}
+                    {clientCompanyIds.length}{' '}
+                    {clientCompanyIds.length === 1 ? 'azienda trattata' : 'aziende trattate'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setViewingClientId(null)}
+                  className="w-8 h-8 flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 text-lg font-bold transition-colors"
+                  title="Chiudi"
+                  aria-label="Chiudi"
+                >
+                  ×
+                </button>
+              </div>
+
+              <div className="p-5 overflow-y-auto space-y-4 flex-1 bg-slate-50/50">
+                {clientCompanyIds.length === 0 ? (
+                  <div className="bg-white p-6 rounded-xl border border-dashed border-slate-300 text-center text-xs text-slate-400">
+                    Nessuna azienda associata a questo cliente.
+                  </div>
+                ) : (
+                  clientCompanyIds.map((compId) => {
+                    const comp = companies.find((co) => co.id === compId);
+                    if (!comp) return null;
+                    const cfg = viewClient.companyConfigs?.[compId] || {};
+                    const custom = cfg.customMaterials || cfg.fixedSupports || {};
+                    const supports = getCompanySupports(comp);
+
+                    return (
+                      <div
+                        key={compId}
+                        className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden"
+                      >
+                        <div className="px-4 py-2.5 bg-indigo-50/60 border-b border-indigo-100 flex items-center justify-between">
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold text-xs text-slate-900">{comp.name}</span>
+                            {comp.code && (
+                              <span className="text-[10px] bg-white text-indigo-700 border border-indigo-200 px-1.5 py-0.5 rounded font-bold uppercase">
+                                {comp.code}
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-[11px] text-slate-500 font-medium">
+                            {supports.length} {supports.length === 1 ? 'supporto' : 'supporti'}
+                          </span>
+                        </div>
+
+                        <div className="p-3.5 space-y-3">
+                          {supports.map((supportName) => {
+                            const supportQty =
+                              custom[supportName] !== undefined
+                                ? Number(custom[supportName])
+                                : cfg.quantity !== undefined
+                                ? Number(cfg.quantity)
+                                : 1;
+                            const { active, total, categories } = getSupportSamplesCounts(
+                              cfg,
+                              comp,
+                              supportName,
+                              supportQty
+                            );
+                            const missingCount = Math.max(0, total - active);
+
+                            return (
+                              <div
+                                key={supportName}
+                                className={`p-3 rounded-xl border space-y-2 ${
+                                  supportQty > 0
+                                    ? 'bg-slate-50/70 border-slate-200'
+                                    : 'bg-slate-100/60 border-slate-200 opacity-75'
+                                }`}
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2">
+                                    <span
+                                      className={`px-2 py-0.5 rounded-md text-[11px] font-bold border ${
+                                        supportQty > 0
+                                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                          : 'bg-rose-50 text-rose-600 border-rose-200'
+                                      }`}
+                                    >
+                                      {supportQty > 0 ? `${supportQty}x` : 'Assente (0)'}
+                                    </span>
+                                    <span
+                                      className={`text-xs font-bold ${
+                                        supportQty > 0 ? 'text-slate-800' : 'text-slate-400 line-through'
+                                      }`}
+                                    >
+                                      {supportName}
+                                    </span>
+                                  </div>
+
+                                  {total > 0 && (
+                                    <div className="flex items-center gap-1.5 text-[11px]">
+                                      <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold">
+                                        {active}/{total} presenti
+                                      </span>
+                                      {missingCount > 0 && (
+                                        <span className="px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200 font-bold">
+                                          {missingCount} {missingCount === 1 ? 'mancante' : 'mancanti'}
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+
+                                {categories.length > 0 && (
+                                  <div className="space-y-2 pt-1.5 border-t border-slate-200/70">
+                                    {categories.map((cat) => {
+                                      const finishes = Array.isArray(cat.finishes) ? cat.finishes : [];
+                                      const activeFins = finishes.filter((f) =>
+                                        getSupportFinishState(cfg, supportName, supportQty, f.id)
+                                      );
+                                      const missingFins = finishes.filter(
+                                        (f) =>
+                                          !getSupportFinishState(cfg, supportName, supportQty, f.id)
+                                      );
+
+                                      return (
+                                        <div
+                                          key={cat.id}
+                                          className="bg-white p-2.5 rounded-lg border border-slate-200/80 space-y-1.5"
+                                        >
+                                          <div className="flex items-center justify-between text-[11px]">
+                                            <span className="font-bold text-slate-700">{cat.name}</span>
+                                            <span className="text-[10px] font-semibold text-slate-500">
+                                              {activeFins.length}/{finishes.length} attive
+                                            </span>
+                                          </div>
+
+                                          {finishes.length === 0 ? (
+                                            <div className="text-[10px] text-slate-400 italic">
+                                              Nessuna finitura configurata
+                                            </div>
+                                          ) : (
+                                            <div className="flex flex-wrap gap-1">
+                                              {activeFins.map((f) => (
+                                                <span
+                                                  key={f.id}
+                                                  className="text-[10px] bg-emerald-50 text-emerald-800 border border-emerald-200 px-1.5 py-0.5 rounded font-semibold"
+                                                >
+                                                  ✓ {f.name}
+                                                </span>
+                                              ))}
+                                              {missingFins.map((f) => (
+                                                <span
+                                                  key={f.id}
+                                                  className="text-[10px] bg-rose-50 text-rose-700 border border-rose-200 px-1.5 py-0.5 rounded font-semibold line-through"
+                                                  title="Finitura mancante in showroom"
+                                                >
+                                                  ✗ {f.name}
+                                                </span>
+                                              ))}
+                                            </div>
+                                          )}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="px-5 py-3.5 border-t border-slate-100 bg-slate-50 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setViewingClientId(null);
+                    handleEditClient(viewClient);
+                  }}
+                  className="px-4 py-2 text-xs font-bold text-indigo-600 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-xl inline-flex items-center gap-1.5 transition-colors"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  <span>Modifica Dotazione</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewingClientId(null)}
+                  className="px-5 py-2 bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold rounded-xl transition-colors"
+                >
+                  Chiudi
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
@@ -3054,6 +4059,180 @@ function CompaniesUpdatesTab({ companies, setCompanies, updates, setUpdates, set
   const [newItemQty, setNewItemQty] = useState(1);
   const [newItemLinkedEquipment, setNewItemLinkedEquipment] = useState('');
 
+  // Stato modale Campionario Strutturato per singolo supporto fisso
+  const [catalogModal, setCatalogModal] = useState(null); // { companyId, supportName }
+  const [modalCategories, setModalCategories] = useState([]);
+  const [newCategoryName, setNewCategoryName] = useState('');
+  const [editingCategoryId, setEditingCategoryId] = useState(null);
+  const [editingCategoryName, setEditingCategoryName] = useState('');
+  const [editingFinish, setEditingFinish] = useState(null); // { catId, finId }
+  const [editingFinishName, setEditingFinishName] = useState('');
+  const [quickFinishesInput, setQuickFinishesInput] = useState({});
+
+  const getSupportFinishesCount = (comp, supportName) => {
+    const cats = comp?.equipmentCatalogs?.[supportName]?.categories;
+    if (!Array.isArray(cats)) return 0;
+    return cats.reduce((sum, cat) => sum + (Array.isArray(cat.finishes) ? cat.finishes.length : 0), 0);
+  };
+
+  const openCatalogModal = (comp, supportName) => {
+    const existingCats = comp?.equipmentCatalogs?.[supportName]?.categories;
+    const cloned = Array.isArray(existingCats)
+      ? existingCats.map((cat) => ({
+          id: cat.id || 'cat_' + Date.now() + '_' + Math.random().toString(36).substring(2, 5),
+          name: cat.name || '',
+          finishes: Array.isArray(cat.finishes)
+            ? cat.finishes.map((f) => ({
+                id: f.id || 'fin_' + Date.now() + '_' + Math.random().toString(36).substring(2, 5),
+                name: f.name || ''
+              }))
+            : []
+        }))
+      : [];
+    setModalCategories(cloned);
+    setCatalogModal({ companyId: comp.id, supportName });
+    setNewCategoryName('');
+    setEditingCategoryId(null);
+    setEditingCategoryName('');
+    setEditingFinish(null);
+    setEditingFinishName('');
+    setQuickFinishesInput({});
+  };
+
+  const handleAddCategory = () => {
+    const trimmed = newCategoryName.trim();
+    if (!trimmed) return;
+    if (modalCategories.some((c) => c.name.toLowerCase() === trimmed.toLowerCase())) {
+      setNewCategoryName('');
+      return;
+    }
+    setModalCategories((prev) => [
+      ...prev,
+      {
+        id: 'cat_' + Date.now() + '_' + Math.random().toString(36).substring(2, 5),
+        name: trimmed,
+        finishes: []
+      }
+    ]);
+    setNewCategoryName('');
+  };
+
+  const handleSaveCategoryRename = (catId) => {
+    const trimmed = editingCategoryName.trim();
+    if (!trimmed) return;
+    setModalCategories((prev) =>
+      prev.map((c) => (c.id === catId ? { ...c, name: trimmed } : c))
+    );
+    setEditingCategoryId(null);
+    setEditingCategoryName('');
+  };
+
+  const handleDeleteCategory = (catId) => {
+    setModalCategories((prev) => prev.filter((c) => c.id !== catId));
+    if (editingCategoryId === catId) {
+      setEditingCategoryId(null);
+      setEditingCategoryName('');
+    }
+    if (editingFinish?.catId === catId) {
+      setEditingFinish(null);
+      setEditingFinishName('');
+    }
+  };
+
+  const handleQuickAddFinishes = (catId) => {
+    const raw = quickFinishesInput[catId] || '';
+    const tokens = raw
+      .split(/[\n,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (tokens.length === 0) return;
+
+    setModalCategories((prev) =>
+      prev.map((cat) => {
+        if (cat.id !== catId) return cat;
+        const existingLower = new Set((cat.finishes || []).map((f) => f.name.toLowerCase()));
+        const added = [];
+        tokens.forEach((tok, idx) => {
+          const low = tok.toLowerCase();
+          if (!existingLower.has(low)) {
+            existingLower.add(low);
+            added.push({
+              id: 'fin_' + Date.now() + '_' + idx + '_' + Math.random().toString(36).substring(2, 5),
+              name: tok
+            });
+          }
+        });
+        return {
+          ...cat,
+          finishes: [...(cat.finishes || []), ...added]
+        };
+      })
+    );
+    setQuickFinishesInput((prev) => ({ ...prev, [catId]: '' }));
+  };
+
+  const handleSaveFinishRename = (catId, finId) => {
+    const trimmed = editingFinishName.trim();
+    if (!trimmed) return;
+    setModalCategories((prev) =>
+      prev.map((cat) =>
+        cat.id === catId
+          ? {
+              ...cat,
+              finishes: (cat.finishes || []).map((f) =>
+                f.id === finId ? { ...f, name: trimmed } : f
+              )
+            }
+          : cat
+      )
+    );
+    setEditingFinish(null);
+    setEditingFinishName('');
+  };
+
+  const handleDeleteFinish = (catId, finId) => {
+    setModalCategories((prev) =>
+      prev.map((cat) =>
+        cat.id === catId
+          ? { ...cat, finishes: (cat.finishes || []).filter((f) => f.id !== finId) }
+          : cat
+      )
+    );
+    if (editingFinish?.catId === catId && editingFinish?.finId === finId) {
+      setEditingFinish(null);
+      setEditingFinishName('');
+    }
+  };
+
+  const handleSaveCatalogModal = () => {
+    if (!catalogModal) return;
+    const { companyId, supportName } = catalogModal;
+    setCompanies((prev) =>
+      prev.map((c) => {
+        if (c.id !== companyId) return c;
+        const existingCatalogs =
+          c.equipmentCatalogs && typeof c.equipmentCatalogs === 'object'
+            ? c.equipmentCatalogs
+            : {};
+        const safeEquip =
+          Array.isArray(c.standardEquipment) && c.standardEquipment.length > 0
+            ? c.standardEquipment
+            : DEFAULT_EQUIPMENT;
+        return {
+          ...c,
+          standardEquipment: safeEquip,
+          equipmentCatalogs: {
+            ...existingCatalogs,
+            [supportName]: {
+              categories: modalCategories
+            }
+          }
+        };
+      })
+    );
+    setCatalogModal(null);
+  };
+
   // Trova l'azienda correntemente selezionata per l'aggiornamento
   const activeCompanyId = selectedCompanyId || (companies[0] && companies[0].id) || '';
   const activeCompany = companies.find((c) => c.id === activeCompanyId);
@@ -3061,6 +4240,23 @@ function CompaniesUpdatesTab({ companies, setCompanies, updates, setUpdates, set
     activeCompany && Array.isArray(activeCompany.standardEquipment) && activeCompany.standardEquipment.length > 0
       ? activeCompany.standardEquipment
       : DEFAULT_EQUIPMENT;
+
+  const activeCompanyConstraintOptions = useMemo(() => {
+    const opts = [];
+    activeCompanySupports.forEach((sup) => {
+      opts.push({ value: sup, label: `Vincola a: ${sup}` });
+      const cats = activeCompany?.equipmentCatalogs?.[sup]?.categories;
+      if (Array.isArray(cats)) {
+        cats.forEach((cat) => {
+          if (cat && cat.name) {
+            const val = `${sup} → ${cat.name}`;
+            opts.push({ value: val, label: `↳ ${val}` });
+          }
+        });
+      }
+    });
+    return opts;
+  }, [activeCompany, activeCompanySupports]);
 
   const handleAddEquipmentToForm = (nameToAdd) => {
     const val = (nameToAdd || newEquipInput).trim();
@@ -3188,6 +4384,7 @@ function CompaniesUpdatesTab({ companies, setCompanies, updates, setUpdates, set
   };
 
   return (
+    <>
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
       {/* Colonna Sinistra: Gestione Aziende e Dotazione Standard */}
       <div className="lg:col-span-5 bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
@@ -3384,30 +4581,57 @@ function CompaniesUpdatesTab({ companies, setCompanies, updates, setUpdates, set
                     </span>
                   </div>
 
-                  <div className="flex flex-wrap gap-1">
-                    {currentEquip.map((eq) => (
-                      <span
-                        key={eq}
-                        className="text-[10px] bg-white text-slate-700 font-semibold px-2 py-0.5 rounded-md border border-slate-200 flex items-center gap-1 shadow-2xs"
-                      >
-                        <span>{eq}</span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const updatedList = currentEquip.filter((item) => item !== eq);
-                            setCompanies((prev) =>
-                              prev.map((c) =>
-                                c.id === comp.id ? { ...c, standardEquipment: updatedList } : c
-                              )
-                            );
-                          }}
-                          className="text-slate-400 hover:text-rose-600 font-bold"
-                          title={`Rimuovi ${eq}`}
+                  <div className="flex flex-wrap gap-1.5">
+                    {currentEquip.map((eq) => {
+                      const finishesCount = getSupportFinishesCount(comp, eq);
+                      const hasStructure =
+                        Array.isArray(comp?.equipmentCatalogs?.[eq]?.categories) &&
+                        comp.equipmentCatalogs[eq].categories.length > 0;
+                      return (
+                        <span
+                          key={eq}
+                          className={`text-[10px] font-semibold rounded-md border flex items-center shadow-2xs transition-colors ${
+                            hasStructure || finishesCount > 0
+                              ? 'bg-indigo-50/70 text-indigo-800 border-indigo-200 hover:bg-indigo-100/70'
+                              : 'bg-white text-slate-700 border-slate-200 hover:border-indigo-300'
+                          }`}
                         >
-                          ×
-                        </button>
-                      </span>
-                    ))}
+                          <button
+                            type="button"
+                            onClick={() => openCatalogModal(comp, eq)}
+                            className="flex items-center gap-1 px-2 py-0.5 text-left cursor-pointer"
+                            title={`Configura categorie e finiture per ${eq}`}
+                          >
+                            {hasStructure || finishesCount > 0 ? (
+                              <FolderOpen className="w-3 h-3 text-indigo-600 flex-shrink-0" />
+                            ) : (
+                              <Folder className="w-3 h-3 text-slate-400 flex-shrink-0" />
+                            )}
+                            <span>{eq}</span>
+                            {finishesCount > 0 && (
+                              <span className="bg-indigo-600 text-white text-[9px] font-bold px-1.5 py-0 rounded-full ml-0.5">
+                                {finishesCount}
+                              </span>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const updatedList = currentEquip.filter((item) => item !== eq);
+                              setCompanies((prev) =>
+                                prev.map((c) =>
+                                  c.id === comp.id ? { ...c, standardEquipment: updatedList } : c
+                                )
+                              );
+                            }}
+                            className="text-slate-400 hover:text-rose-600 font-bold pr-1.5 pl-0.5 border-l border-slate-200/70"
+                            title={`Rimuovi ${eq}`}
+                          >
+                            ×
+                          </button>
+                        </span>
+                      );
+                    })}
                     {currentEquip.length === 0 && (
                       <span className="text-[11px] text-slate-400 italic">
                         Nessun supporto fisso configurato.
@@ -3577,9 +4801,9 @@ function CompaniesUpdatesTab({ companies, setCompanies, updates, setUpdates, set
                           title="Vincola questo materiale al possesso del supporto fisso da parte del cliente"
                         >
                           <option value="">-- Nessun vincolo cliente (Per tutti) --</option>
-                          {activeCompanySupports.map((sup) => (
-                            <option key={sup} value={sup}>
-                              Vincola a: {sup}
+                          {activeCompanyConstraintOptions.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
                             </option>
                           ))}
                         </select>
@@ -3631,9 +4855,9 @@ function CompaniesUpdatesTab({ companies, setCompanies, updates, setUpdates, set
                   title="Opzionale: vincola a supporto fisso / dotazione cliente"
                 >
                   <option value="">-- Nessun vincolo cliente --</option>
-                  {activeCompanySupports.map((sup) => (
-                    <option key={sup} value={sup}>
-                      Vincola a: {sup}
+                  {activeCompanyConstraintOptions.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
                     </option>
                   ))}
                 </select>
@@ -3733,6 +4957,310 @@ function CompaniesUpdatesTab({ companies, setCompanies, updates, setUpdates, set
         </div>
       </div>
     </div>
+
+    {catalogModal && (() => {
+      const modalCompany = companies.find((c) => c.id === catalogModal.companyId);
+      const totalModalFinishes = modalCategories.reduce(
+        (sum, cat) => sum + (Array.isArray(cat.finishes) ? cat.finishes.length : 0),
+        0
+      );
+
+      return (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setCatalogModal(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden"
+          >
+            {/* Header modale */}
+            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-white">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <FolderOpen className="w-4 h-4 text-indigo-600 flex-shrink-0" />
+                  <h3 className="font-bold text-sm text-slate-900 truncate">
+                    Struttura Campionario: {catalogModal.supportName}
+                  </h3>
+                </div>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  {modalCompany?.name || 'Azienda'} • {modalCategories.length}{' '}
+                  {modalCategories.length === 1 ? 'categoria' : 'categorie'} • {totalModalFinishes}{' '}
+                  {totalModalFinishes === 1 ? 'finitura' : 'finiture'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCatalogModal(null)}
+                className="w-8 h-8 flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 text-lg font-bold transition-colors"
+                title="Chiudi"
+                aria-label="Chiudi"
+              >
+                ×
+              </button>
+            </div>
+
+            {/* Corpo modale */}
+            <div className="p-5 overflow-y-auto space-y-4 flex-1 bg-slate-50/50">
+              {/* Aggiungi nuova categoria */}
+              <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-2xs space-y-2">
+                <label className="block text-xs font-bold text-slate-700">
+                  Nuova Categoria (es. Laccati, Essenza, Vetri)
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    placeholder="Nome categoria..."
+                    value={newCategoryName}
+                    onChange={(e) => setNewCategoryName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddCategory();
+                      }
+                    }}
+                    className="flex-1 p-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddCategory}
+                    className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl transition-colors"
+                  >
+                    + Aggiungi Categoria
+                  </button>
+                </div>
+              </div>
+
+              {/* Elenco categorie */}
+              {modalCategories.length === 0 ? (
+                <div className="bg-white p-6 rounded-xl border border-dashed border-slate-300 text-center space-y-1">
+                  <p className="text-xs font-semibold text-slate-600">
+                    Nessuna categoria configurata per "{catalogModal.supportName}".
+                  </p>
+                  <p className="text-[11px] text-slate-400">
+                    Aggiungi una categoria qui sopra (es. Laccati, Essenza, Vetri) e poi inserisci le finiture.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {modalCategories.map((cat) => {
+                    const finishes = Array.isArray(cat.finishes) ? cat.finishes : [];
+                    const isRenamingCat = editingCategoryId === cat.id;
+
+                    return (
+                      <div
+                        key={cat.id}
+                        className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden"
+                      >
+                        {/* Header Categoria */}
+                        <div className="px-4 py-2.5 bg-slate-100/70 border-b border-slate-200 flex items-center justify-between gap-2">
+                          {isRenamingCat ? (
+                            <div className="flex items-center gap-1.5 flex-1">
+                              <input
+                                type="text"
+                                value={editingCategoryName}
+                                onChange={(e) => setEditingCategoryName(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    handleSaveCategoryRename(cat.id);
+                                  } else if (e.key === 'Escape') {
+                                    setEditingCategoryId(null);
+                                  }
+                                }}
+                                autoFocus
+                                className="flex-1 px-2 py-1 text-xs bg-white border border-indigo-300 rounded-lg font-bold"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleSaveCategoryRename(cat.id)}
+                                className="p-1 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700"
+                                title="Conferma nome categoria"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingCategoryId(null)}
+                                className="px-2 py-1 text-xs text-slate-500 hover:text-slate-800 font-bold"
+                                title="Annulla"
+                              >
+                                ×
+                              </button>
+                            </div>
+                          ) : (
+                            <>
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="font-bold text-xs text-slate-800 truncate">
+                                  {cat.name}
+                                </span>
+                                <span className="text-[10px] bg-white border border-slate-200 text-slate-600 font-semibold px-2 py-0.5 rounded-full">
+                                  {finishes.length} {finishes.length === 1 ? 'finitura' : 'finiture'}
+                                </span>
+                              </div>
+                              <div className="flex items-center space-x-1 flex-shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingCategoryId(cat.id);
+                                    setEditingCategoryName(cat.name);
+                                  }}
+                                  className="p-1 text-slate-400 hover:text-indigo-600 hover:bg-white rounded-lg"
+                                  title="Rinomina categoria"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteCategory(cat.id)}
+                                  className="p-1 text-rose-500 hover:bg-rose-50 rounded-lg"
+                                  title="Elimina categoria"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </>
+                          )}
+                        </div>
+
+                        {/* Finiture della categoria */}
+                        <div className="p-3.5 space-y-3">
+                          {finishes.length === 0 ? (
+                            <p className="text-[11px] text-slate-400 italic">
+                              Nessuna finitura in questa categoria.
+                            </p>
+                          ) : (
+                            <div className="flex flex-wrap gap-1.5">
+                              {finishes.map((fin) => {
+                                const isRenamingFin =
+                                  editingFinish?.catId === cat.id && editingFinish?.finId === fin.id;
+
+                                if (isRenamingFin) {
+                                  return (
+                                    <div
+                                      key={fin.id}
+                                      className="flex items-center gap-1 bg-indigo-50 border border-indigo-300 rounded-lg px-1.5 py-0.5"
+                                    >
+                                      <input
+                                        type="text"
+                                        value={editingFinishName}
+                                        onChange={(e) => setEditingFinishName(e.target.value)}
+                                        onKeyDown={(e) => {
+                                          if (e.key === 'Enter') {
+                                            e.preventDefault();
+                                            handleSaveFinishRename(cat.id, fin.id);
+                                          } else if (e.key === 'Escape') {
+                                            setEditingFinish(null);
+                                          }
+                                        }}
+                                        autoFocus
+                                        className="w-28 px-1.5 py-0.5 text-[11px] bg-white border border-indigo-200 rounded font-semibold"
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() => handleSaveFinishRename(cat.id, fin.id)}
+                                        className="text-emerald-600 hover:text-emerald-800 font-bold text-xs px-0.5"
+                                        title="Salva finitura"
+                                      >
+                                        <Check className="w-3 h-3" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setEditingFinish(null)}
+                                        className="text-slate-400 hover:text-slate-700 font-bold text-xs px-0.5"
+                                        title="Annulla"
+                                      >
+                                        ×
+                                      </button>
+                                    </div>
+                                  );
+                                }
+
+                                return (
+                                  <span
+                                    key={fin.id}
+                                    className="inline-flex items-center gap-1 bg-slate-50 border border-slate-200 text-slate-800 text-[11px] font-semibold px-2 py-1 rounded-lg"
+                                  >
+                                    <span>{fin.name}</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingFinish({ catId: cat.id, finId: fin.id });
+                                        setEditingFinishName(fin.name);
+                                      }}
+                                      className="text-slate-400 hover:text-indigo-600 ml-0.5"
+                                      title={`Rinomina ${fin.name}`}
+                                    >
+                                      <Edit3 className="w-3 h-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteFinish(cat.id, fin.id)}
+                                      className="text-slate-400 hover:text-rose-600 font-bold"
+                                      title={`Elimina ${fin.name}`}
+                                    >
+                                      ×
+                                    </button>
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          )}
+
+                          {/* Inserimento rapido singola finitura o elenco in blocco */}
+                          <div className="pt-2 border-t border-slate-100 space-y-1.5">
+                            <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-end">
+                              <textarea
+                                rows={2}
+                                placeholder="Inserisci o incolla finiture separate da virgola o a capo (es. Bianco, Giallo, Rosso)..."
+                                value={quickFinishesInput[cat.id] || ''}
+                                onChange={(e) =>
+                                  setQuickFinishesInput((prev) => ({
+                                    ...prev,
+                                    [cat.id]: e.target.value
+                                  }))
+                                }
+                                className="flex-1 p-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 resize-y"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleQuickAddFinishes(cat.id)}
+                                className="px-3.5 py-2 bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold rounded-xl whitespace-nowrap transition-colors"
+                              >
+                                + Aggiungi Finiture
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Footer modale */}
+            <div className="px-5 py-3.5 border-t border-slate-100 bg-slate-50 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setCatalogModal(null)}
+                className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 rounded-xl transition-colors"
+              >
+                Annulla
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveCatalogModal}
+                className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-sm transition-colors"
+              >
+                Salva Struttura Campionario
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    })()}
+    </>
   );
 }
 
