@@ -170,6 +170,37 @@ function getClientFinishQty(compCfg, supportName, supportQty, finId) {
   return sQty;
 }
 
+const CLIENT_IMPORTANCE_TAGS = [
+  {
+    id: 'vip',
+    label: '⭐ VIP',
+    filterLabel: '⭐ VIP',
+    badgeClass: 'bg-amber-50 text-amber-800 border-amber-300',
+    activeClass: 'bg-amber-500 text-white border-amber-600'
+  },
+  {
+    id: 'prioritario',
+    label: '🔥 Prioritario',
+    filterLabel: '🔥 Prioritari',
+    badgeClass: 'bg-rose-50 text-rose-800 border-rose-300',
+    activeClass: 'bg-rose-600 text-white border-rose-700'
+  },
+  {
+    id: 'showroom_top',
+    label: '🏢 Showroom Top',
+    filterLabel: '🏢 Showroom Top',
+    badgeClass: 'bg-indigo-50 text-indigo-800 border-indigo-300',
+    activeClass: 'bg-indigo-600 text-white border-indigo-700'
+  },
+  {
+    id: 'da_seguire',
+    label: '⚠️ Da seguire',
+    filterLabel: '⚠️ Da seguire',
+    badgeClass: 'bg-yellow-50 text-yellow-800 border-yellow-300',
+    activeClass: 'bg-amber-600 text-white border-amber-700'
+  }
+];
+
 export default function App() {
   const [cloudStatus, setCloudStatus] = useState('connecting');
   const [cloudErrorMsg, setCloudErrorMsg] = useState('');
@@ -309,6 +340,13 @@ export default function App() {
       saveKeyToCloud('clients', next);
       return next;
     });
+  };
+
+  const handleUpdateClientTags = (clientId, nextTags) => {
+    if (!currentUser || !clientId) return;
+    updateClientsCloud((prev) =>
+      prev.map((c) => (c.id === clientId ? { ...c, tags: nextTags } : c))
+    );
   };
 
   const updateDeliveriesCloud = (updater) => {
@@ -682,6 +720,7 @@ export default function App() {
             onToggleDelivery={handleToggleDelivery}
             onUpdateDeliveryDetails={handleUpdateDeliveryDetails}
             onSendMissingReport={handleSendMissingReport}
+            onUpdateClientTags={handleUpdateClientTags}
           />
         ) : (
           <OfficeView
@@ -822,9 +861,10 @@ function AgentView({
   deliveries,
   onToggleDelivery,
   onUpdateDeliveryDetails,
-  onSendMissingReport
+  onSendMissingReport,
+  onUpdateClientTags
 }) {
-  const [agentTab, setAgentTab] = useState('deliveries'); // 'deliveries' | 'clients'
+  const [agentTab, setAgentTab] = useState('clients'); // 'clients' | 'deliveries'
   const [searchTerm, setSearchTerm] = useState('');
   const [viewingClientId, setViewingClientId] = useState(null);
   const [inventorySearch, setInventorySearch] = useState('');
@@ -832,6 +872,7 @@ function AgentView({
   // Stato tab "I Miei Clienti & Dotazioni"
   const [clientsTabSearch, setClientsTabSearch] = useState('');
   const [clientsTabCompanyFilter, setClientsTabCompanyFilter] = useState('');
+  const [clientsTabTagFilter, setClientsTabTagFilter] = useState('');
   const [selectedInventoryClientId, setSelectedInventoryClientId] = useState(null);
   const [expandedClientCats, setExpandedClientCats] = useState({});
   const [selectedMissingMap, setSelectedMissingMap] = useState({});
@@ -859,9 +900,12 @@ function AgentView({
       const matchesCompany =
         !clientsTabCompanyFilter ||
         (Array.isArray(c.companyIds) && c.companyIds.includes(clientsTabCompanyFilter));
-      return matchesQuery && matchesCompany;
+      const matchesTag =
+        !clientsTabTagFilter ||
+        (Array.isArray(c.tags) && c.tags.includes(clientsTabTagFilter));
+      return matchesQuery && matchesCompany && matchesTag;
     });
-  }, [allMyClients, clientsTabSearch, clientsTabCompanyFilter]);
+  }, [allMyClients, clientsTabSearch, clientsTabCompanyFilter, clientsTabTagFilter]);
 
   const toggleMissingItem = (key, payload) => {
     setSelectedMissingMap((prev) => {
@@ -1011,18 +1055,6 @@ const agentClients = useMemo(() => {
       <div className="grid grid-cols-2 gap-2 bg-white p-1.5 rounded-2xl border border-slate-200 shadow-sm">
         <button
           type="button"
-          onClick={() => setAgentTab('deliveries')}
-          className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-all ${
-            agentTab === 'deliveries'
-              ? 'bg-indigo-600 text-white shadow-sm'
-              : 'text-slate-600 hover:bg-slate-50'
-          }`}
-        >
-          <ClipboardList className="w-4 h-4 flex-shrink-0" />
-          <span className="truncate">Consegne Aggiornamenti</span>
-        </button>
-        <button
-          type="button"
           onClick={() => setAgentTab('clients')}
           className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-all ${
             agentTab === 'clients'
@@ -1041,6 +1073,18 @@ const agentClients = useMemo(() => {
           >
             {allMyClients.length}
           </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setAgentTab('deliveries')}
+          className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-all ${
+            agentTab === 'deliveries'
+              ? 'bg-indigo-600 text-white shadow-sm'
+              : 'text-slate-600 hover:bg-slate-50'
+          }`}
+        >
+          <ClipboardList className="w-4 h-4 flex-shrink-0" />
+          <span className="truncate">Consegne Aggiornamenti</span>
         </button>
       </div>
 
@@ -1542,6 +1586,41 @@ const agentClients = useMemo(() => {
                 </select>
               </div>
 
+              {/* Barra scorciatoie simboli / importanza */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setClientsTabTagFilter('')}
+                  className={`text-[11px] font-bold px-2.5 py-1 rounded-full border transition-colors ${
+                    !clientsTabTagFilter
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  Tutti ({allMyClients.length})
+                </button>
+                {CLIENT_IMPORTANCE_TAGS.map((tag) => {
+                  const count = allMyClients.filter(
+                    (c) => Array.isArray(c.tags) && c.tags.includes(tag.id)
+                  ).length;
+                  const isActive = clientsTabTagFilter === tag.id;
+                  return (
+                    <button
+                      key={tag.id}
+                      type="button"
+                      onClick={() => setClientsTabTagFilter(isActive ? '' : tag.id)}
+                      className={`text-[11px] font-bold px-2.5 py-1 rounded-full border transition-colors ${
+                        isActive
+                          ? tag.activeClass
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      {tag.filterLabel || tag.label} ({count})
+                    </button>
+                  );
+                })}
+              </div>
+
               {filteredMyClients.length === 0 ? (
                 <div className="py-10 text-center text-slate-400 text-sm">
                   {allMyClients.length === 0
@@ -1566,8 +1645,27 @@ const agentClients = useMemo(() => {
                         className="text-left p-3.5 rounded-xl border border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/30 transition-all space-y-2 shadow-2xs"
                       >
                         <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="font-bold text-sm text-slate-900 truncate">{cl.name}</div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-bold text-sm text-slate-900 truncate">
+                                {cl.name}
+                              </span>
+                              {Array.isArray(cl.tags) &&
+                                cl.tags.map((tId) => {
+                                  const tagDef = CLIENT_IMPORTANCE_TAGS.find(
+                                    (t) => t.id === tId || t.label === tId
+                                  );
+                                  if (!tagDef) return null;
+                                  return (
+                                    <span
+                                      key={tagDef.id}
+                                      className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full border whitespace-nowrap ${tagDef.badgeClass}`}
+                                    >
+                                      {tagDef.label}
+                                    </span>
+                                  );
+                                })}
+                            </div>
                             <div className="text-[11px] text-slate-500 mt-0.5">
                               Provincia: <strong className="text-slate-700">{cl.province || '-'}</strong>
                             </div>
@@ -1615,34 +1713,67 @@ const agentClients = useMemo(() => {
         const selectedCompanyIds = Array.isArray(selectedClient.companyIds)
           ? selectedClient.companyIds
           : [];
+        const selectedClientTags = Array.isArray(selectedClient.tags) ? selectedClient.tags : [];
 
         return (
           <div className="space-y-4 pb-44 sm:pb-36">
             {/* Intestazione Scheda Cliente */}
-            <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedInventoryClientId(null);
-                    setSelectedMissingMap({});
-                    setMissingNotes('');
-                    setReportSentBanner('');
-                  }}
-                  className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl transition-colors flex-shrink-0"
-                >
-                  ← Indietro
-                </button>
-                <div className="min-w-0">
-                  <h2 className="font-bold text-base text-slate-900 truncate">
-                    {selectedClient.name}
-                  </h2>
-                  <p className="text-xs text-slate-500">
-                    Prov. <strong className="text-slate-700">{selectedClient.province || '-'}</strong> •{' '}
-                    {selectedCompanyIds.length}{' '}
-                    {selectedCompanyIds.length === 1 ? 'azienda trattata' : 'aziende trattate'}
-                  </p>
+            <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedInventoryClientId(null);
+                      setSelectedMissingMap({});
+                      setMissingNotes('');
+                      setReportSentBanner('');
+                    }}
+                    className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl transition-colors flex-shrink-0"
+                  >
+                    ← Indietro
+                  </button>
+                  <div className="min-w-0">
+                    <h2 className="font-bold text-base text-slate-900 truncate">
+                      {selectedClient.name}
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Prov. <strong className="text-slate-700">{selectedClient.province || '-'}</strong> •{' '}
+                      {selectedCompanyIds.length}{' '}
+                      {selectedCompanyIds.length === 1 ? 'azienda trattata' : 'aziende trattate'}
+                    </p>
+                  </div>
                 </div>
+              </div>
+
+              {/* Simboli / Tag di importanza modificabili direttamente dall'agente */}
+              <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-bold text-slate-500 mr-1">
+                  Simboli / Importanza:
+                </span>
+                {CLIENT_IMPORTANCE_TAGS.map((tag) => {
+                  const isActive = selectedClientTags.includes(tag.id);
+                  return (
+                    <button
+                      key={tag.id}
+                      type="button"
+                      onClick={() => {
+                        if (!onUpdateClientTags) return;
+                        const nextTags = isActive
+                          ? selectedClientTags.filter((id) => id !== tag.id)
+                          : [...selectedClientTags, tag.id];
+                        onUpdateClientTags(selectedClient.id, nextTags);
+                      }}
+                      className={`text-[11px] font-bold px-2.5 py-1 rounded-full border transition-colors ${
+                        isActive
+                          ? tag.activeClass
+                          : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {tag.label}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -2153,6 +2284,21 @@ function ClientDeliveryRow({
               >
                 {client.name}
               </span>
+              {Array.isArray(client.tags) &&
+                client.tags.map((tId) => {
+                  const tagDef = CLIENT_IMPORTANCE_TAGS.find(
+                    (t) => t.id === tId || t.label === tId
+                  );
+                  if (!tagDef) return null;
+                  return (
+                    <span
+                      key={tagDef.id}
+                      className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full border whitespace-nowrap ${tagDef.badgeClass}`}
+                    >
+                      {tagDef.label}
+                    </span>
+                  );
+                })}
               <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-100">
                 Spettanti: {defaultTargetQty}
               </span>
@@ -3630,6 +3776,7 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
   const [name, setName] = useState('');
   const [province, setProvince] = useState('');
   const [agentId, setAgentId] = useState('');
+  const [clientTags, setClientTags] = useState([]);
   const [companyConfigs, setCompanyConfigs] = useState({});
 
   // Stato modale Modifica Cliente
@@ -3637,6 +3784,7 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
   const [editName, setEditName] = useState('');
   const [editProvince, setEditProvince] = useState('');
   const [editAgentId, setEditAgentId] = useState('');
+  const [editTags, setEditTags] = useState([]);
   const [editCompanyConfigs, setEditCompanyConfigs] = useState({});
 
   // Stato sotto-modale Dettaglio Campioni (categorie/finiture per supporto)
@@ -3651,6 +3799,7 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
   const [provinceFilter, setProvinceFilter] = useState('');
   const [agentFilter, setAgentFilter] = useState('');
   const [companyFilter, setCompanyFilter] = useState('');
+  const [tagFilter, setTagFilter] = useState('');
 
   const fieldAgents = agents.filter((a) => a.role === 'agent');
 
@@ -3707,6 +3856,7 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
         name: name.trim(),
         province: province.trim().toUpperCase(),
         agentId,
+        tags: clientTags,
         companyIds: activeCompanyIds,
         companyConfigs: finalizedConfigs
       }
@@ -3715,6 +3865,7 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
     setName('');
     setProvince('');
     setAgentId('');
+    setClientTags([]);
     setCompanyConfigs({});
   };
 
@@ -3731,6 +3882,7 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
               name: editName.trim(),
               province: editProvince.trim().toUpperCase(),
               agentId: editAgentId,
+              tags: editTags,
               companyIds: activeCompanyIds,
               companyConfigs: finalizedConfigs
             }
@@ -3745,6 +3897,7 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
     setEditName(cl.name);
     setEditProvince(cl.province || '');
     setEditAgentId(cl.agentId || '');
+    setEditTags(Array.isArray(cl.tags) ? [...cl.tags] : []);
     const restored = {};
     (cl.companyIds || []).forEach((id) => {
       const existingCfg = cl.companyConfigs?.[id];
@@ -4132,13 +4285,16 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
       const matchCompany =
         !companyFilter ||
         (Array.isArray(c.companyIds) && c.companyIds.includes(companyFilter));
+      const matchTag =
+        !tagFilter ||
+        (Array.isArray(c.tags) && c.tags.includes(tagFilter));
 
-      return matchName && matchProvince && matchAgent && matchCompany;
+      return matchName && matchProvince && matchAgent && matchCompany && matchTag;
     })
     .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'it', { sensitivity: 'base' }));
 
   const hasActiveFilters = Boolean(
-    searchFilter.trim() || provinceFilter || agentFilter || companyFilter
+    searchFilter.trim() || provinceFilter || agentFilter || companyFilter || tagFilter
   );
 
   const resetFilters = () => {
@@ -4146,6 +4302,7 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
     setProvinceFilter('');
     setAgentFilter('');
     setCompanyFilter('');
+    setTagFilter('');
   };
 
   return (
@@ -4185,6 +4342,31 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
               </option>
             ))}
           </select>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] font-bold text-slate-500 mr-1">Simboli / Importanza:</span>
+          {CLIENT_IMPORTANCE_TAGS.map((tag) => {
+            const isActive = clientTags.includes(tag.id);
+            return (
+              <button
+                key={tag.id}
+                type="button"
+                onClick={() =>
+                  setClientTags((prev) =>
+                    isActive ? prev.filter((id) => id !== tag.id) : [...prev, tag.id]
+                  )
+                }
+                className={`text-[11px] font-bold px-2.5 py-1 rounded-full border transition-colors ${
+                  isActive
+                    ? tag.activeClass
+                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                {tag.label}
+              </button>
+            );
+          })}
         </div>
 
         <div className="space-y-2">
@@ -4255,6 +4437,33 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
                     </option>
                   ))}
                 </select>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 bg-slate-50 p-3 rounded-xl border border-slate-200">
+                <span className="text-[11px] font-bold text-slate-600 mr-1">
+                  Simboli / Importanza Cliente:
+                </span>
+                {CLIENT_IMPORTANCE_TAGS.map((tag) => {
+                  const isActive = editTags.includes(tag.id);
+                  return (
+                    <button
+                      key={tag.id}
+                      type="button"
+                      onClick={() =>
+                        setEditTags((prev) =>
+                          isActive ? prev.filter((id) => id !== tag.id) : [...prev, tag.id]
+                        )
+                      }
+                      className={`text-[11px] font-bold px-2.5 py-1 rounded-full border transition-colors ${
+                        isActive
+                          ? tag.activeClass
+                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {tag.label}
+                    </button>
+                  );
+                })}
               </div>
 
               <div className="space-y-2">
@@ -4346,6 +4555,41 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
               ))}
             </select>
           </div>
+
+          {/* Barra scorciatoie simboli / importanza */}
+          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+            <button
+              type="button"
+              onClick={() => setTagFilter('')}
+              className={`text-[11px] font-bold px-2.5 py-1 rounded-full border transition-colors ${
+                !tagFilter
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+              }`}
+            >
+              Tutti ({clients.length})
+            </button>
+            {CLIENT_IMPORTANCE_TAGS.map((tag) => {
+              const count = clients.filter(
+                (c) => Array.isArray(c.tags) && c.tags.includes(tag.id)
+              ).length;
+              const isActive = tagFilter === tag.id;
+              return (
+                <button
+                  key={tag.id}
+                  type="button"
+                  onClick={() => setTagFilter(isActive ? '' : tag.id)}
+                  className={`text-[11px] font-bold px-2.5 py-1 rounded-full border transition-colors ${
+                    isActive
+                      ? tag.activeClass
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  {tag.filterLabel || tag.label} ({count})
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         <table className="w-full text-left text-xs">
@@ -4370,7 +4614,26 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
                 const ag = agents.find((a) => a.id === c.agentId);
                 return (
                   <tr key={c.id}>
-                    <td className="p-3 font-bold">{c.name}</td>
+                    <td className="p-3 font-bold">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span>{c.name}</span>
+                        {Array.isArray(c.tags) &&
+                          c.tags.map((tId) => {
+                            const tagDef = CLIENT_IMPORTANCE_TAGS.find(
+                              (t) => t.id === tId || t.label === tId
+                            );
+                            if (!tagDef) return null;
+                            return (
+                              <span
+                                key={tagDef.id}
+                                className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full border whitespace-nowrap ${tagDef.badgeClass}`}
+                              >
+                                {tagDef.label}
+                              </span>
+                            );
+                          })}
+                      </div>
+                    </td>
                     <td className="p-3">{c.province}</td>
                     <td className="p-3 text-indigo-600 font-medium">{ag ? ag.name : '-'}</td>
                     <td className="p-3">
