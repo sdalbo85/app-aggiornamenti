@@ -3793,6 +3793,7 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
 
   // Stato scheda riepilogativa sola lettura "Vedi Dotazione"
   const [viewingClientId, setViewingClientId] = useState(null);
+  const [syncNotice, setSyncNotice] = useState('');
 
   // Filtri tabella clienti
   const [searchFilter, setSearchFilter] = useState('');
@@ -4272,6 +4273,94 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
     </div>
   );
 
+  const handleSyncAllClientsEquipment = () => {
+    if (clients.length === 0) return;
+    const confirmed = window.confirm(
+      `Vuoi sincronizzare i supporti fissi e le nuove finiture delle aziende su tutti i ${clients.length} clienti esistenti?\n\nI nuovi supporti/finiture verranno aggiunti a 1, preservando tutte le quantità ed esclusioni (0) già personalizzate.`
+    );
+    if (!confirmed) return;
+
+    let updatedClientsCount = 0;
+    const nextClients = clients.map((cl) => {
+      const compIds = Array.isArray(cl.companyIds) ? cl.companyIds : [];
+      if (compIds.length === 0) return cl;
+
+      const nextCompanyConfigs = { ...(cl.companyConfigs || {}) };
+      let clientChanged = false;
+
+      compIds.forEach((compId) => {
+        const compObj = companies.find((c) => c.id === compId);
+        if (!compObj) return;
+        const supports = getCompanySupports(compObj);
+        const existingCfg = nextCompanyConfigs[compId] || { enabled: true, quantity: 1 };
+        const existingCustom = existingCfg.customMaterials || existingCfg.fixedSupports || {};
+        const nextCustom = { ...existingCustom };
+        let compChanged = false;
+
+        supports.forEach((supportName) => {
+          if (nextCustom[supportName] === undefined) {
+            nextCustom[supportName] = 1;
+            compChanged = true;
+          }
+        });
+
+        const nextDetails =
+          existingCfg.supportDetails && typeof existingCfg.supportDetails === 'object'
+            ? { ...existingCfg.supportDetails }
+            : {};
+
+        supports.forEach((supportName) => {
+          const sQty = Number(nextCustom[supportName]);
+          const cats = getSupportCategories(compObj, supportName);
+          if (cats.length > 0 && nextDetails[supportName] && sQty > 0) {
+            const finMap = { ...nextDetails[supportName] };
+            let finChanged = false;
+            cats.forEach((cat) => {
+              (cat.finishes || []).forEach((fin) => {
+                if (finMap[fin.id] === undefined) {
+                  finMap[fin.id] = 1;
+                  finChanged = true;
+                }
+              });
+            });
+            if (finChanged) {
+              nextDetails[supportName] = finMap;
+              compChanged = true;
+            }
+          }
+        });
+
+        if (compChanged || !existingCfg.customMaterials || !existingCfg.fixedSupports) {
+          const maxQty = Math.max(1, ...Object.values(nextCustom).map((q) => Number(q) || 0));
+          nextCompanyConfigs[compId] = {
+            ...existingCfg,
+            enabled: true,
+            quantity: maxQty,
+            customMaterials: nextCustom,
+            fixedSupports: nextCustom,
+            supportDetails: nextDetails
+          };
+          clientChanged = true;
+        }
+      });
+
+      if (clientChanged) {
+        updatedClientsCount += 1;
+        return {
+          ...cl,
+          companyConfigs: nextCompanyConfigs
+        };
+      }
+      return cl;
+    });
+
+    setClients(nextClients);
+    setSyncNotice(
+      `Dotazioni sincronizzate su ${clients.length} clienti (${updatedClientsCount} aggiornati)`
+    );
+    setTimeout(() => setSyncNotice(''), 5000);
+  };
+
   const filteredClients = clients
     .filter((c) => {
       const matchName =
@@ -4495,10 +4584,21 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
 
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-x-auto">
         <div className="p-4 border-b border-slate-100 space-y-3">
-          <div className="flex items-center justify-between">
-            <span className="font-bold text-sm">
-              Clienti ({filteredClients.length}{hasActiveFilters ? ` su ${clients.length}` : ''})
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="font-bold text-sm">
+                Clienti ({filteredClients.length}{hasActiveFilters ? ` su ${clients.length}` : ''})
+              </span>
+              <button
+                type="button"
+                onClick={handleSyncAllClientsEquipment}
+                className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
+                title="Aggiunge i nuovi supporti fissi e finiture delle aziende sui clienti esistenti senza sovrascrivere le personalizzazioni"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Sincronizza Dotazioni Aziende</span>
+              </button>
+            </div>
             {hasActiveFilters && (
               <button
                 type="button"
@@ -4509,6 +4609,22 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
               </button>
             )}
           </div>
+
+          {syncNotice && (
+            <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 px-3.5 py-2 rounded-xl text-xs font-bold flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
+                <span>{syncNotice}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSyncNotice('')}
+                className="text-emerald-700 hover:text-emerald-900 font-bold"
+              >
+                ×
+              </button>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
             <input
@@ -4643,39 +4759,39 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
                           if (!comp) return null;
                           const cfg = c.companyConfigs?.[id] || {};
                           const custom = cfg.customMaterials || cfg.fixedSupports;
+                          const baseQty = cfg.quantity ? Math.max(1, Number(cfg.quantity) || 1) : 1;
 
-                          let compactLabel = `${comp.name}: ${cfg.quantity || 1} kit`;
-                          let tooltipText = compactLabel;
+                          let compactLabel = `${comp.name}: ${baseQty} kit`;
+                          let tooltipText = `${compactLabel} — Clicca per vedere l'esploso completo`;
                           let isZero = false;
 
                           if (custom && typeof custom === 'object') {
                             const activeEntries = Object.entries(custom).filter(([, q]) => Number(q) > 0);
                             if (activeEntries.length > 0) {
-                              compactLabel = `${comp.name}: ${activeEntries.length} ${
-                                activeEntries.length === 1 ? 'supporto' : 'supporti'
-                              }`;
                               tooltipText = `${comp.name}: ${activeEntries
                                 .map(([sName, q]) => `${q}x ${sName}`)
-                                .join(', ')}`;
+                                .join(', ')} — Clicca per vedere l'esploso completo`;
                             } else {
-                              compactLabel = `${comp.name}: 0 supporti`;
-                              tooltipText = `${comp.name}: Nessun supporto attivo`;
+                              compactLabel = `${comp.name}: 0 kit`;
+                              tooltipText = `${comp.name}: Nessun supporto attivo — Clicca per vedere l'esploso completo`;
                               isZero = true;
                             }
                           }
 
                           return (
-                            <span
+                            <button
                               key={id}
-                              className={`px-2 py-0.5 rounded text-[10px] font-bold border whitespace-nowrap ${
+                              type="button"
+                              onClick={() => setViewingClientId(c.id)}
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold border whitespace-nowrap cursor-pointer transition-colors ${
                                 isZero
-                                  ? 'bg-slate-100 text-slate-500 border-slate-200'
-                                  : 'bg-indigo-50 text-indigo-700 border-indigo-100'
+                                  ? 'bg-slate-100 text-slate-500 border-slate-200 hover:bg-slate-200'
+                                  : 'bg-indigo-50 text-indigo-700 border-indigo-100 hover:bg-indigo-100 hover:border-indigo-300'
                               }`}
                               title={tooltipText}
                             >
                               {compactLabel}
-                            </span>
+                            </button>
                           );
                         })}
                       </div>
