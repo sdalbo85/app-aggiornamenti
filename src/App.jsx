@@ -3984,6 +3984,62 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
     }));
   };
 
+  const handleIncrementAllSupportsQty = (setter, compId) => {
+    const compObj = companies.find((c) => c.id === compId);
+    const allSupports = getCompanySupports(compObj);
+
+    setter((prevConfigs) => {
+      const curr = prevConfigs[compId] || { enabled: true, quantity: 1 };
+      const prevCustom = curr.customMaterials || curr.fixedSupports || {};
+      const updatedCustom = {};
+      const nextSupportDetails = { ...(curr.supportDetails || {}) };
+
+      allSupports.forEach((s) => {
+        const prevVal =
+          prevCustom[s] !== undefined
+            ? Math.max(0, Number(prevCustom[s]) || 0)
+            : curr.quantity !== undefined
+            ? Math.max(0, Number(curr.quantity) || 0)
+            : 1;
+        const nextVal = prevVal + 1;
+        updatedCustom[s] = nextVal;
+
+        const cats = getSupportCategories(compObj, s);
+        if (cats.length > 0 && nextSupportDetails[s]) {
+          const prevMap = nextSupportDetails[s];
+          const updatedMap = { ...prevMap };
+          cats.forEach((cat) => {
+            (cat.finishes || []).forEach((f) => {
+              const curFinVal = prevMap[f.id];
+              if (curFinVal === undefined) {
+                updatedMap[f.id] = nextVal;
+              } else if (typeof curFinVal === 'boolean') {
+                updatedMap[f.id] = curFinVal ? nextVal : 0;
+              } else {
+                const n = Number(curFinVal) || 0;
+                updatedMap[f.id] = n > 0 ? nextVal : 0;
+              }
+            });
+          });
+          nextSupportDetails[s] = updatedMap;
+        }
+      });
+
+      const maxQty = Math.max(1, ...Object.values(updatedCustom).map((q) => Number(q) || 0));
+      return {
+        ...prevConfigs,
+        [compId]: {
+          ...curr,
+          enabled: true,
+          quantity: maxQty,
+          customMaterials: updatedCustom,
+          fixedSupports: updatedCustom,
+          supportDetails: nextSupportDetails
+        }
+      };
+    });
+  };
+
   const updateSupportFinishesMap = (setter, compId, supportName, updaterFn) => {
     const compObj = companies.find((c) => c.id === compId);
     const categories = getSupportCategories(compObj, supportName);
@@ -4124,6 +4180,15 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
 
               {cfg.enabled && (
                 <div className="flex items-center space-x-2">
+                  <button
+                    type="button"
+                    onClick={() => handleIncrementAllSupportsQty(setter, comp.id)}
+                    className="text-[10px] bg-indigo-600 hover:bg-indigo-700 text-white px-2 py-0.5 rounded font-bold transition-colors"
+                    title="Incrementa di +1 tutti i supporti e le finiture attive di questa azienda"
+                  >
+                    +1 Kit a tutti
+                  </button>
+                  <span className="text-slate-300">|</span>
                   <button
                     type="button"
                     onClick={() => handleSetAllSupportsQty(setter, comp.id, 1)}
