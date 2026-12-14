@@ -378,6 +378,36 @@ export default function App() {
     updateMissingReportsCloud((prev) => [report, ...prev]);
   };
 
+  const handleConfirmMissingReportDelivery = (reportId, deliveredIndices) => {
+    if (!currentUser || !reportId || !Array.isArray(deliveredIndices) || deliveredIndices.length === 0) {
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const indexSet = new Set(deliveredIndices);
+
+    updateMissingReportsCloud((prev) =>
+      prev.map((rep) => {
+        if (rep.id !== reportId) return rep;
+        const items = Array.isArray(rep.items) ? rep.items : [];
+        const updatedItems = items.map((it, idx) =>
+          indexSet.has(idx)
+            ? { ...it, delivered: true, deliveredAt: it.deliveredAt || nowIso }
+            : it
+        );
+        const allDelivered =
+          updatedItems.length > 0 && updatedItems.every((it) => Boolean(it.delivered));
+
+        return {
+          ...rep,
+          items: updatedItems,
+          status: allDelivered ? 'consegnato' : 'in_consegna',
+          resolvedAt: allDelivered ? nowIso : rep.resolvedAt,
+          lastPartialDeliveryAt: nowIso
+        };
+      })
+    );
+  };
+
   useEffect(() => {
     if (companies.length > 0 && (!activeCompanyId || !companies.find((c) => c.id === activeCompanyId))) {
       setActiveCompanyId(companies[0].id);
@@ -721,6 +751,8 @@ export default function App() {
             onUpdateDeliveryDetails={handleUpdateDeliveryDetails}
             onSendMissingReport={handleSendMissingReport}
             onUpdateClientTags={handleUpdateClientTags}
+            missingReports={missingReports}
+            onConfirmMissingReportDelivery={handleConfirmMissingReportDelivery}
           />
         ) : (
           <OfficeView
@@ -862,12 +894,27 @@ function AgentView({
   onToggleDelivery,
   onUpdateDeliveryDetails,
   onSendMissingReport,
-  onUpdateClientTags
+  onUpdateClientTags,
+  missingReports = [],
+  onConfirmMissingReportDelivery
 }) {
-  const [agentTab, setAgentTab] = useState('clients'); // 'clients' | 'deliveries'
+  const [agentTab, setAgentTab] = useState('clients'); // 'clients' | 'deliveries' | 'reintegri'
   const [searchTerm, setSearchTerm] = useState('');
   const [viewingClientId, setViewingClientId] = useState(null);
   const [inventorySearch, setInventorySearch] = useState('');
+
+  // Stato tab "Reintegri da Consegnare"
+  const [activeReintegroId, setActiveReintegroId] = useState(null);
+  const [checkedReintegroItems, setCheckedReintegroItems] = useState({});
+  const [reintegroSuccessBanner, setReintegroSuccessBanner] = useState('');
+
+  const myPendingReintegri = useMemo(() => {
+    return missingReports.filter(
+      (rep) =>
+        rep.status === 'in_consegna' &&
+        (rep.agentId === currentUser.id || rep.agentName === currentUser.name)
+    );
+  }, [missingReports, currentUser]);
 
   // Stato tab "I Miei Clienti & Dotazioni"
   const [clientsTabSearch, setClientsTabSearch] = useState('');
@@ -1052,7 +1099,7 @@ const agentClients = useMemo(() => {
       </div>
 
       {/* Selettore Tab superiore (mobile-friendly) */}
-      <div className="grid grid-cols-2 gap-2 bg-white p-1.5 rounded-2xl border border-slate-200 shadow-sm">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 bg-white p-1.5 rounded-2xl border border-slate-200 shadow-sm">
         <button
           type="button"
           onClick={() => setAgentTab('clients')}
@@ -1085,6 +1132,34 @@ const agentClients = useMemo(() => {
         >
           <ClipboardList className="w-4 h-4 flex-shrink-0" />
           <span className="truncate">Consegne Aggiornamenti</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setAgentTab('reintegri');
+            setReintegroSuccessBanner('');
+          }}
+          className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-all ${
+            agentTab === 'reintegri'
+              ? 'bg-indigo-600 text-white shadow-sm'
+              : myPendingReintegri.length > 0
+              ? 'bg-amber-50/70 text-amber-900 hover:bg-amber-100/70'
+              : 'text-slate-600 hover:bg-slate-50'
+          }`}
+        >
+          <Package className="w-4 h-4 flex-shrink-0" />
+          <span className="truncate">Reintegri da Consegnare</span>
+          {myPendingReintegri.length > 0 && (
+            <span
+              className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold ${
+                agentTab === 'reintegri'
+                  ? 'bg-white/20 text-white'
+                  : 'bg-amber-500 text-white'
+              }`}
+            >
+              {myPendingReintegri.length}
+            </span>
+          )}
         </button>
       </div>
 
@@ -2133,6 +2208,324 @@ const agentClients = useMemo(() => {
           </div>
         );
       })()}
+
+      {agentTab === 'reintegri' && (() => {
+        const activeReintegro = activeReintegroId
+          ? myPendingReintegri.find((r) => r.id === activeReintegroId) || null
+          : null;
+
+        if (!activeReintegro) {
+          return (
+            <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900">
+                    Reintegri da Consegnare ({myPendingReintegri.length})
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    Materiali e finiture pronti inviati dalla Sede da consegnare ai tuoi clienti
+                  </p>
+                </div>
+              </div>
+
+              {reintegroSuccessBanner && (
+                <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 px-4 py-3 rounded-2xl text-xs font-bold flex items-center gap-2 shadow-xs">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
+                  <span>{reintegroSuccessBanner}</span>
+                </div>
+              )}
+
+              {myPendingReintegri.length === 0 ? (
+                <div className="py-10 text-center text-slate-400 text-sm">
+                  Nessun reintegro da consegnare al momento.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {myPendingReintegri.map((rep) => {
+                    const itemsList = Array.isArray(rep.items) ? rep.items : [];
+                    const remainingItems = itemsList.filter((it) => !it.delivered);
+                    const compNames = Array.from(
+                      new Set(
+                        itemsList.map((it) => {
+                          const compObj = companies.find((c) => c.id === it.companyId);
+                          return compObj?.name || it.companyName || 'Azienda';
+                        })
+                      )
+                    );
+
+                    return (
+                      <button
+                        key={rep.id}
+                        type="button"
+                        onClick={() => {
+                          setActiveReintegroId(rep.id);
+                          setCheckedReintegroItems({});
+                          setReintegroSuccessBanner('');
+                        }}
+                        className="text-left p-3.5 rounded-xl border border-amber-200 bg-amber-50/30 hover:border-indigo-300 hover:bg-indigo-50/30 transition-all space-y-2 shadow-2xs"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="font-bold text-sm text-slate-900 truncate">
+                              {rep.clientName}
+                              {rep.clientProvince && ` (${rep.clientProvince})`}
+                            </div>
+                            <div className="text-[11px] text-slate-500 mt-0.5">
+                              Inviato da Sede:{' '}
+                              <strong className="text-slate-700">
+                                {formatDisplayDate(rep.officeDispatchedAt || rep.createdAt)}
+                              </strong>
+                            </div>
+                          </div>
+                          <span className="text-[11px] font-bold text-indigo-600 bg-white px-2.5 py-1 rounded-lg border border-indigo-200 flex-shrink-0">
+                            Apri Pratica →
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-200">
+                            {remainingItems.length} su {itemsList.length} da consegnare
+                          </span>
+                          {compNames.map((cn) => (
+                            <span
+                              key={cn}
+                              className="text-[10px] font-semibold px-2 py-0.5 rounded bg-white text-slate-700 border border-slate-200"
+                            >
+                              {cn}
+                            </span>
+                          ))}
+                        </div>
+
+                        {rep.notes && (
+                          <div className="text-[11px] text-amber-900 bg-amber-50 px-2.5 py-1.5 rounded-lg border border-amber-200 truncate">
+                            Note: {rep.notes}
+                          </div>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        }
+
+        // Vista dettaglio pratica di reintegro aperta
+        const itemsList = Array.isArray(activeReintegro.items) ? activeReintegro.items : [];
+        const remainingEntries = itemsList
+          .map((it, idx) => ({ it, idx }))
+          .filter(({ it }) => !it.delivered);
+        const selectedIndices = remainingEntries
+          .filter(({ idx }) => Boolean(checkedReintegroItems[idx]))
+          .map(({ idx }) => idx);
+        const allRemainingSelected =
+          remainingEntries.length > 0 && selectedIndices.length === remainingEntries.length;
+
+        // Raggruppa per azienda mantenendo l'indice originale
+        const groupedByCompany = {};
+        itemsList.forEach((it, idx) => {
+          const cKey = it.companyId || it.companyName || 'other';
+          if (!groupedByCompany[cKey]) {
+            const compObj = companies.find((c) => c.id === it.companyId);
+            groupedByCompany[cKey] = {
+              companyName: compObj?.name || it.companyName || 'Azienda',
+              entries: []
+            };
+          }
+          groupedByCompany[cKey].entries.push({ it, idx });
+        });
+
+        return (
+          <div className="space-y-4 pb-28 sm:pb-24">
+            <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveReintegroId(null);
+                      setCheckedReintegroItems({});
+                    }}
+                    className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl transition-colors flex-shrink-0"
+                  >
+                    ← Indietro
+                  </button>
+                  <div className="min-w-0">
+                    <h2 className="font-bold text-base text-slate-900 truncate">
+                      {activeReintegro.clientName}
+                      {activeReintegro.clientProvince && ` (${activeReintegro.clientProvince})`}
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Pronto da Sede il:{' '}
+                      <strong className="text-slate-700">
+                        {formatDisplayDate(
+                          activeReintegro.officeDispatchedAt || activeReintegro.createdAt
+                        )}
+                      </strong>
+                    </p>
+                  </div>
+                </div>
+
+                {remainingEntries.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (allRemainingSelected) {
+                        setCheckedReintegroItems({});
+                      } else {
+                        const allMap = {};
+                        remainingEntries.forEach(({ idx }) => {
+                          allMap[idx] = true;
+                        });
+                        setCheckedReintegroItems(allMap);
+                      }
+                    }}
+                    className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-xl text-xs font-bold transition-colors"
+                  >
+                    {allRemainingSelected ? 'Deseleziona tutti' : 'Seleziona tutti'}
+                  </button>
+                )}
+              </div>
+
+              {activeReintegro.notes && (
+                <div className="text-xs bg-amber-50 text-amber-900 p-2.5 rounded-xl border border-amber-200">
+                  <strong>Note segnalazione:</strong> {activeReintegro.notes}
+                </div>
+              )}
+
+              {reintegroSuccessBanner && (
+                <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 px-3.5 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
+                  <span>{reintegroSuccessBanner}</span>
+                </div>
+              )}
+            </div>
+
+            {Object.entries(groupedByCompany).map(([cKey, group]) => (
+              <div
+                key={cKey}
+                className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden"
+              >
+                <div className="px-4 py-2.5 bg-slate-900 text-white flex items-center justify-between">
+                  <span className="font-bold text-sm">{group.companyName}</span>
+                  <span className="text-xs text-slate-300 font-semibold">
+                    {group.entries.filter(({ it }) => !it.delivered).length} da consegnare
+                  </span>
+                </div>
+
+                <div className="p-3.5 space-y-2">
+                  {group.entries.map(({ it, idx }) => {
+                    const missingQty = Math.max(1, Number(it.missingQty) || 1);
+                    const isAlreadyDelivered = Boolean(it.delivered);
+                    const isChecked = Boolean(checkedReintegroItems[idx]);
+
+                    if (isAlreadyDelivered) {
+                      return (
+                        <div
+                          key={idx}
+                          className="p-2.5 rounded-xl border border-emerald-200 bg-emerald-50/50 flex items-center justify-between gap-2 opacity-80"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[11px] font-black flex-shrink-0">
+                              {missingQty}x
+                            </span>
+                            <span className="text-xs font-semibold text-slate-700 line-through truncate">
+                              {it.type === 'support'
+                                ? `Supporto completo: ${it.supportName}`
+                                : `${it.supportName} → ${it.categoryName}: ${it.finishName}`}
+                            </span>
+                          </div>
+                          <span className="text-[10px] font-bold text-emerald-700 bg-white border border-emerald-200 px-2 py-0.5 rounded-full flex-shrink-0">
+                            ✓ Consegnato
+                          </span>
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <label
+                        key={idx}
+                        className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                          isChecked
+                            ? 'bg-emerald-50 border-emerald-300'
+                            : 'bg-slate-50/60 border-slate-200 hover:border-indigo-300'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() =>
+                              setCheckedReintegroItems((prev) => ({
+                                ...prev,
+                                [idx]: !prev[idx]
+                              }))
+                            }
+                            className="rounded text-emerald-600 focus:ring-emerald-500 flex-shrink-0"
+                          />
+                          <span className="px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-900 text-[11px] font-black flex-shrink-0">
+                            {missingQty}x
+                          </span>
+                          <span className="text-xs font-bold text-slate-800 truncate">
+                            {it.type === 'support'
+                              ? `Supporto completo: ${it.supportName}`
+                              : `${it.supportName} → ${it.categoryName}: ${it.finishName}`}
+                          </span>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+
+            {/* Barra fissa conferma consegna al cliente */}
+            <div className="fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur border-t border-slate-200 shadow-2xl px-3 py-3 sm:px-6">
+              <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="text-xs font-bold text-slate-700">
+                  <span
+                    className={`px-2.5 py-1 rounded-full border ${
+                      selectedIndices.length > 0
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        : 'bg-slate-100 text-slate-500 border-slate-200'
+                    }`}
+                  >
+                    {selectedIndices.length} di {remainingEntries.length} voci selezionate
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={selectedIndices.length === 0}
+                  onClick={() => {
+                    if (!onConfirmMissingReportDelivery || selectedIndices.length === 0) return;
+                    onConfirmMissingReportDelivery(activeReintegro.id, selectedIndices);
+                    setCheckedReintegroItems({});
+                    const remainingAfter = remainingEntries.length - selectedIndices.length;
+                    if (remainingAfter <= 0) {
+                      setActiveReintegroId(null);
+                      setReintegroSuccessBanner(
+                        `Consegna completata per ${activeReintegro.clientName}!`
+                      );
+                    } else {
+                      setReintegroSuccessBanner(
+                        `Consegna parziale registrata (${selectedIndices.length} consegnati, restano ${remainingAfter} da consegnare).`
+                      );
+                    }
+                    setTimeout(() => setReintegroSuccessBanner(''), 5000);
+                  }}
+                  className={`w-full sm:w-auto px-5 py-2.5 rounded-xl text-xs font-bold shadow-sm transition-colors ${
+                    selectedIndices.length > 0
+                      ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                      : 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                  }`}
+                >
+                  Conferma Consegna al Cliente
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
@@ -2519,7 +2912,7 @@ function OfficeView({
   const activeAlertsCount = useMemo(
     () =>
       deliveries.filter((d) => d.delivered && d.alert && !d.alertResolved).length +
-      missingReports.filter((r) => r.status !== 'resolved').length,
+      missingReports.filter((r) => r.status !== 'resolved' && r.status !== 'consegnato').length,
     [deliveries, missingReports]
   );
   const lowStockWarehouseCount = useMemo(
@@ -3442,17 +3835,26 @@ function AlertsTab({
   missingReports = [],
   setMissingReports
 }) {
+  const [missingStatusFilter, setMissingStatusFilter] = useState('all'); // 'all' | 'da_evadere' | 'in_consegna' | 'resolved'
   const alertDeliveries = deliveries.filter((d) => d.delivered && d.alert);
+
+  const normalizeMissingStatus = (status) => {
+    if (status === 'in_consegna') return 'in_consegna';
+    if (status === 'resolved' || status === 'consegnato') return 'resolved';
+    return 'da_evadere';
+  };
 
   const handleResolveAlert = (id) => {
     setDeliveries((prev) => prev.map((d) => (d.id === id ? { ...d, alertResolved: true } : d)));
   };
 
-  const handleResolveMissingReport = (id) => {
+  const handleSendMissingToAgent = (id) => {
     if (!setMissingReports) return;
     setMissingReports((prev) =>
       prev.map((r) =>
-        r.id === id ? { ...r, status: 'resolved', resolvedAt: new Date().toISOString() } : r
+        r.id === id
+          ? { ...r, status: 'in_consegna', officeDispatchedAt: new Date().toISOString() }
+          : r
       )
     );
   };
@@ -3501,147 +3903,252 @@ function AlertsTab({
               Richieste di reintegro supporti fissi e singole finiture inviate dagli agenti
             </p>
           </div>
-          {missingReports.some((r) => r.status !== 'resolved') && (
+          {missingReports.some((r) => normalizeMissingStatus(r.status) === 'da_evadere') && (
             <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-rose-100 text-rose-700 border border-rose-200">
-              {missingReports.filter((r) => r.status !== 'resolved').length} da evadere
+              {missingReports.filter((r) => normalizeMissingStatus(r.status) === 'da_evadere').length} da evadere
             </span>
           )}
         </div>
 
-        {missingReports.length === 0 ? (
-          <p className="text-center py-6 text-slate-400 text-sm">
-            Nessuna segnalazione di materiali mancanti inviata dagli agenti.
-          </p>
-        ) : (
-          <div className="divide-y divide-slate-100">
-            {missingReports.map((rep) => {
-              const client = clients.find((c) => c.id === rep.clientId);
-              const agent = agents.find((a) => a.id === rep.agentId || a.name === rep.agentName);
-              const isResolved = rep.status === 'resolved';
-              const itemsList = Array.isArray(rep.items) ? rep.items : [];
+        {/* Barra filtri stato segnalazioni */}
+        {(() => {
+          const daEvadereCount = missingReports.filter(
+            (r) => normalizeMissingStatus(r.status) === 'da_evadere'
+          ).length;
+          const inConsegnaCount = missingReports.filter(
+            (r) => normalizeMissingStatus(r.status) === 'in_consegna'
+          ).length;
+          const resolvedCount = missingReports.filter(
+            (r) => normalizeMissingStatus(r.status) === 'resolved'
+          ).length;
+          const filteredMissingReports =
+            missingStatusFilter === 'all'
+              ? missingReports
+              : missingReports.filter(
+                  (r) => normalizeMissingStatus(r.status) === missingStatusFilter
+                );
 
-              // Raggruppa gli elementi mancanti per azienda
-              const byCompany = {};
-              itemsList.forEach((it) => {
-                const cKey = it.companyId || it.companyName || 'other';
-                if (!byCompany[cKey]) {
-                  const compObj = companies.find((c) => c.id === it.companyId);
-                  byCompany[cKey] = {
-                    companyName: compObj?.name || it.companyName || 'Azienda',
-                    items: []
-                  };
-                }
-                byCompany[cKey].items.push(it);
-              });
-
-              return (
-                <div
-                  key={rep.id}
-                  className={`py-4 flex flex-col sm:flex-row sm:items-start justify-between gap-3 ${
-                    isResolved ? 'opacity-75' : ''
+          return (
+            <>
+              <div className="flex flex-wrap items-center gap-1.5 pb-1">
+                <button
+                  type="button"
+                  onClick={() => setMissingStatusFilter('all')}
+                  className={`text-[11px] font-bold px-2.5 py-1 rounded-full border transition-colors ${
+                    missingStatusFilter === 'all'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
                   }`}
                 >
-                  <div className="space-y-2 flex-1 min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-bold text-sm text-slate-900">
-                        {client?.name || rep.clientName || 'Cliente'}
-                        {(client?.province || rep.clientProvince) &&
-                          ` (${client?.province || rep.clientProvince})`}
-                      </span>
-                      <span
-                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                          isResolved
-                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                            : 'bg-rose-50 text-rose-700 border-rose-200'
+                  Tutti ({missingReports.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMissingStatusFilter('da_evadere')}
+                  className={`text-[11px] font-bold px-2.5 py-1 rounded-full border transition-colors ${
+                    missingStatusFilter === 'da_evadere'
+                      ? 'bg-rose-600 text-white border-rose-600'
+                      : 'bg-white text-rose-700 border-rose-200 hover:bg-rose-50'
+                  }`}
+                >
+                  Da evadere ({daEvadereCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMissingStatusFilter('in_consegna')}
+                  className={`text-[11px] font-bold px-2.5 py-1 rounded-full border transition-colors ${
+                    missingStatusFilter === 'in_consegna'
+                      ? 'bg-amber-500 text-white border-amber-600'
+                      : 'bg-white text-amber-800 border-amber-200 hover:bg-amber-50'
+                  }`}
+                >
+                  In consegna ad agente ({inConsegnaCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMissingStatusFilter('resolved')}
+                  className={`text-[11px] font-bold px-2.5 py-1 rounded-full border transition-colors ${
+                    missingStatusFilter === 'resolved'
+                      ? 'bg-emerald-600 text-white border-emerald-600'
+                      : 'bg-white text-emerald-700 border-emerald-200 hover:bg-emerald-50'
+                  }`}
+                >
+                  Consegnati ({resolvedCount})
+                </button>
+              </div>
+
+              {filteredMissingReports.length === 0 ? (
+                <p className="text-center py-6 text-slate-400 text-sm">
+                  {missingReports.length === 0
+                    ? 'Nessuna segnalazione di materiali mancanti inviata dagli agenti.'
+                    : 'Nessuna segnalazione in questo stato.'}
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {filteredMissingReports.map((rep) => {
+                    const client = clients.find((c) => c.id === rep.clientId);
+                    const agent = agents.find(
+                      (a) => a.id === rep.agentId || a.name === rep.agentName
+                    );
+                    const normStatus = normalizeMissingStatus(rep.status);
+                    const isDaEvadere = normStatus === 'da_evadere';
+                    const isInConsegna = normStatus === 'in_consegna';
+                    const isResolved = normStatus === 'resolved';
+                    const itemsList = Array.isArray(rep.items) ? rep.items : [];
+
+                    // Raggruppa gli elementi mancanti per azienda
+                    const byCompany = {};
+                    itemsList.forEach((it) => {
+                      const cKey = it.companyId || it.companyName || 'other';
+                      if (!byCompany[cKey]) {
+                        const compObj = companies.find((c) => c.id === it.companyId);
+                        byCompany[cKey] = {
+                          companyName: compObj?.name || it.companyName || 'Azienda',
+                          items: []
+                        };
+                      }
+                      byCompany[cKey].items.push(it);
+                    });
+
+                    return (
+                      <div
+                        key={rep.id}
+                        className={`py-4 flex flex-col sm:flex-row sm:items-start justify-between gap-3 ${
+                          isResolved ? 'opacity-75' : ''
                         }`}
                       >
-                        {isResolved ? 'Evaso / Consegnato' : 'Da Reintegrare'}
-                      </span>
-                    </div>
-
-                    <div className="text-xs text-slate-500 flex flex-wrap items-center gap-3">
-                      <span>
-                        Agente: <strong className="text-slate-700">{agent?.name || rep.agentName || '-'}</strong>
-                      </span>
-                      {rep.createdAt && (
-                        <span>Segnalato il: {formatDisplayDate(rep.createdAt)}</span>
-                      )}
-                      {isResolved && rep.resolvedAt && (
-                        <span className="text-emerald-600 font-semibold">
-                          Evaso il: {formatDisplayDate(rep.resolvedAt)}
-                        </span>
-                      )}
-                    </div>
-
-                    {/* Elenco dettagliato per azienda dei supporti e singole finiture mancanti */}
-                    <div className="space-y-2 pt-1">
-                      {Object.entries(byCompany).map(([cKey, group]) => (
-                        <div
-                          key={cKey}
-                          className="bg-slate-50 p-2.5 rounded-xl border border-slate-200/80 space-y-1.5"
-                        >
-                          <div className="text-[11px] font-bold text-indigo-700">
-                            {group.companyName}
+                        <div className="space-y-2 flex-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-bold text-sm text-slate-900">
+                              {client?.name || rep.clientName || 'Cliente'}
+                              {(client?.province || rep.clientProvince) &&
+                                ` (${client?.province || rep.clientProvince})`}
+                            </span>
+                            <span
+                              className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                                isResolved
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : isInConsegna
+                                  ? 'bg-amber-50 text-amber-800 border-amber-300'
+                                  : 'bg-rose-50 text-rose-700 border-rose-200'
+                              }`}
+                            >
+                              {isResolved
+                                ? 'Consegnato al cliente'
+                                : isInConsegna
+                                ? "In consegna all'agente"
+                                : 'Da Reintegrare'}
+                            </span>
                           </div>
-                          <div className="flex flex-wrap gap-1.5">
-                            {group.items.map((it, idx) => {
-                              const missingQty = Math.max(1, Number(it.missingQty) || 1);
-                              const maxQty = Math.max(missingQty, Number(it.maxQty) || 1);
-                              return (
-                                <span
-                                  key={idx}
-                                  className="text-[11px] bg-white border border-rose-200 text-rose-800 px-2 py-0.5 rounded-lg font-semibold inline-flex items-center gap-1"
-                                >
-                                  <span className="font-black text-rose-900">{missingQty}x</span>
-                                  <span>
-                                    {it.type === 'support'
-                                      ? `Supporto completo: ${it.supportName}`
-                                      : `${it.supportName} → ${it.categoryName}: ${it.finishName}`}
-                                  </span>
-                                  {maxQty > 1 && (
-                                    <span className="text-[10px] text-slate-500 font-medium">
-                                      (su {maxQty} in dotazione)
-                                    </span>
-                                  )}
-                                </span>
-                              );
-                            })}
+
+                          <div className="text-xs text-slate-500 flex flex-wrap items-center gap-3">
+                            <span>
+                              Agente:{' '}
+                              <strong className="text-slate-700">
+                                {agent?.name || rep.agentName || '-'}
+                              </strong>
+                            </span>
+                            {rep.createdAt && (
+                              <span>Segnalato il: {formatDisplayDate(rep.createdAt)}</span>
+                            )}
+                            {rep.officeDispatchedAt && (
+                              <span className="text-amber-700 font-semibold">
+                                Inviato ad agente il: {formatDisplayDate(rep.officeDispatchedAt)}
+                              </span>
+                            )}
+                            {isResolved && rep.resolvedAt && (
+                              <span className="text-emerald-600 font-semibold">
+                                Consegnato il: {formatDisplayDate(rep.resolvedAt)}
+                              </span>
+                            )}
                           </div>
+
+                          {/* Elenco dettagliato per azienda dei supporti e singole finiture mancanti */}
+                          <div className="space-y-2 pt-1">
+                            {Object.entries(byCompany).map(([cKey, group]) => (
+                              <div
+                                key={cKey}
+                                className="bg-slate-50 p-2.5 rounded-xl border border-slate-200/80 space-y-1.5"
+                              >
+                                <div className="text-[11px] font-bold text-indigo-700">
+                                  {group.companyName}
+                                </div>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {group.items.map((it, idx) => {
+                                    const missingQty = Math.max(1, Number(it.missingQty) || 1);
+                                    const maxQty = Math.max(missingQty, Number(it.maxQty) || 1);
+                                    const isItemDone = Boolean(it.delivered) || isResolved;
+                                    return (
+                                      <span
+                                        key={idx}
+                                        className={`text-[11px] bg-white border px-2 py-0.5 rounded-lg font-semibold inline-flex items-center gap-1 ${
+                                          isItemDone
+                                            ? 'border-emerald-200 text-emerald-800'
+                                            : 'border-rose-200 text-rose-800'
+                                        }`}
+                                      >
+                                        {isItemDone && (
+                                          <span className="text-emerald-600 font-bold">✓</span>
+                                        )}
+                                        <span
+                                          className={`font-black ${
+                                            isItemDone ? 'text-emerald-900' : 'text-rose-900'
+                                          }`}
+                                        >
+                                          {missingQty}x
+                                        </span>
+                                        <span>
+                                          {it.type === 'support'
+                                            ? `Supporto completo: ${it.supportName}`
+                                            : `${it.supportName} → ${it.categoryName}: ${it.finishName}`}
+                                        </span>
+                                        {maxQty > 1 && (
+                                          <span className="text-[10px] text-slate-500 font-medium">
+                                            (su {maxQty} in dotazione)
+                                          </span>
+                                        )}
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+
+                          {rep.notes && (
+                            <div className="text-xs bg-amber-50 text-amber-900 p-2.5 rounded-xl border border-amber-200">
+                              <strong>Note agente:</strong> {rep.notes}
+                            </div>
+                          )}
                         </div>
-                      ))}
-                    </div>
 
-                    {rep.notes && (
-                      <div className="text-xs bg-amber-50 text-amber-900 p-2.5 rounded-xl border border-amber-200">
-                        <strong>Note agente:</strong> {rep.notes}
+                        <div className="flex items-center gap-2 flex-shrink-0">
+                          {isDaEvadere && (
+                            <button
+                              type="button"
+                              onClick={() => handleSendMissingToAgent(rep.id)}
+                              className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-xs transition-colors"
+                            >
+                              Invia ad Agente / Pronto
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteMissingReport(rep.id)}
+                            className="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg"
+                            title="Elimina segnalazione"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-2 flex-shrink-0">
-                    {!isResolved && (
-                      <button
-                        type="button"
-                        onClick={() => handleResolveMissingReport(rep.id)}
-                        className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-xs transition-colors"
-                      >
-                        Evaso / Consegnato
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteMissingReport(rep.id)}
-                      className="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg"
-                      title="Elimina segnalazione"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
+                    );
+                  })}
                 </div>
-              );
-            })}
-          </div>
-        )}
+              )}
+            </>
+          );
+        })()}
       </div>
 
       {/* Sezione 2: Alert Materiali & Variazioni Quantità */}
