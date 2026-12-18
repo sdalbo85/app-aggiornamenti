@@ -3112,6 +3112,7 @@ function OfficeView({
           updates={updates}
           clients={clients}
           deliveries={deliveries}
+          agents={agents}
         />
       )}
       {activeTab === 'history' && (
@@ -3253,10 +3254,33 @@ function DashboardTab({ agents, updates, clients, deliveries, warehouseItems = [
   );
 }
 
-function RequirementsTotalsTab({ companies, updates, clients, deliveries }) {
+function RequirementsTotalsTab({ companies, updates, clients, deliveries, agents = [] }) {
   const [selectedCompanyFilter, setSelectedCompanyFilter] = useState('');
   const [selectedYearFolder, setSelectedYearFolder] = useState('all');
   const [fabbisognoMode, setFabbisognoMode] = useState('standard');
+
+  const agentById = useMemo(() => new Map((agents || []).map((a) => [a.id, a])), [agents]);
+
+  const getClientCustomSupportsList = (cl, company) => {
+    const cfg = cl?.companyConfigs?.[company.id] || {};
+    const companySupports = getCompanySupports(company);
+    const clientSupportsMap = cfg.customMaterials || cfg.fixedSupports || {};
+    return companySupports
+      .filter((supportName) => isSupportCustomForClient(cl, company.id, supportName))
+      .map((supportName) => {
+        const rawQty =
+          clientSupportsMap[supportName] !== undefined
+            ? Number(clientSupportsMap[supportName])
+            : cfg.quantity !== undefined
+            ? Number(cfg.quantity)
+            : 1;
+        return {
+          name: supportName,
+          qty: Math.max(0, isNaN(rawQty) ? 0 : rawQty)
+        };
+      })
+      .filter((item) => item.qty > 0);
+  };
 
   const clientById = useMemo(() => new Map(clients.map((c) => [c.id, c])), [clients]);
 
@@ -3432,7 +3456,44 @@ function RequirementsTotalsTab({ companies, updates, clients, deliveries }) {
   };
 
   const handleExport = () => {
-    const modeLabel = fabbisognoMode === 'custom' ? 'Personalizzati' : 'Standard';
+    if (fabbisognoMode === 'custom') {
+      const headers = [
+        'Tipologia',
+        'Azienda',
+        'Cliente',
+        'Provincia',
+        'Agente',
+        'Kit',
+        'Supporti Personalizzati',
+        'Totale Pezzi Pers.'
+      ];
+      const rows = [];
+      displayedCompanies.forEach((comp) => {
+        const compCustomClients = clients
+          .filter((c) => c.companyIds?.includes(comp.id) && isCompanyCustomPricingForClient(c, comp.id))
+          .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+        compCustomClients.forEach((cl) => {
+          const persSupports = getClientCustomSupportsList(cl, comp);
+          const kitQty = Math.max(1, Number(cl.companyConfigs?.[comp.id]?.quantity) || 1);
+          const agentName = agentById.get(cl.agentId)?.name || 'N.D.';
+          const materialsSummary = persSupports.map((s) => `${s.qty}x ${s.name}`).join(', ');
+          const totalPieces = persSupports.reduce((sum, s) => sum + s.qty, 0);
+          rows.push([
+            'Personalizzati',
+            comp.name,
+            cl.name || '',
+            cl.province || '',
+            agentName,
+            kitQty,
+            materialsSummary || 'Nessun supporto attivo',
+            totalPieces
+          ]);
+        });
+      });
+      exportToExcelCSV('Fabbisogno_Aggiornamenti_Personalizzati', headers, rows);
+      return;
+    }
+
     const headers = ['Tipologia', 'Anno', 'Azienda', 'Catalogo', 'Clienti', 'Necessari', 'Consegnati', 'Mancanti'];
     const rows = [];
     displayedCompanies.forEach((comp) => {
@@ -3443,10 +3504,10 @@ function RequirementsTotalsTab({ companies, updates, clients, deliveries }) {
             (selectedYearFolder === 'all' || String(u.year || new Date().getFullYear()) === selectedYearFolder)
         )
         .forEach((upd) => {
-          const stats = computeUpdateRequirements(upd, comp, fabbisognoMode);
+          const stats = computeUpdateRequirements(upd, comp, 'standard');
           if (!stats.shouldShow) return;
           rows.push([
-            modeLabel,
+            'Standard',
             upd.year || new Date().getFullYear(),
             comp.name,
             upd.title,
@@ -3457,11 +3518,7 @@ function RequirementsTotalsTab({ companies, updates, clients, deliveries }) {
           ]);
         });
     });
-    exportToExcelCSV(
-      fabbisognoMode === 'custom' ? 'Fabbisogno_Aggiornamenti_Personalizzati' : 'Fabbisogno_Aggiornamenti_Standard',
-      headers,
-      rows
-    );
+    exportToExcelCSV('Fabbisogno_Aggiornamenti_Standard', headers, rows);
   };
 
   return (
@@ -3602,6 +3659,73 @@ function RequirementsTotalsTab({ companies, updates, clients, deliveries }) {
                 {totalExpected} Kit Totali
               </div>
             </div>
+            {fabbisognoMode === 'custom' && (
+              <div className="p-4 border-b border-slate-100 space-y-2">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-xs font-bold text-purple-900 uppercase tracking-wider">
+                    Dettaglio Clienti &amp; Supporti Personalizzati ({companyClients.length})
+                  </h4>
+                </div>
+                <div className="overflow-x-auto rounded-xl border border-purple-100">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-purple-50 text-purple-900 font-bold text-[11px] uppercase">
+                      <tr>
+                        <th className="px-3 py-2">Cliente</th>
+                        <th className="px-3 py-2">Prov.</th>
+                        <th className="px-3 py-2">Agente</th>
+                        <th className="px-3 py-2 text-center">Kit</th>
+                        <th className="px-3 py-2">Materiali / Supporti Personalizzati</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 bg-white">
+                      {[...companyClients]
+                        .sort((a, b) => (a.name || '').localeCompare(b.name || ''))
+                        .map((cl) => {
+                          const persSupports = getClientCustomSupportsList(cl, company);
+                          const kitQty = Math.max(1, Number(cl.companyConfigs?.[company.id]?.quantity) || 1);
+                          const agentName = agentById.get(cl.agentId)?.name || '—';
+                          return (
+                            <tr key={cl.id} className="hover:bg-purple-50/30">
+                              <td className="px-3 py-2 font-bold text-slate-900 whitespace-nowrap">
+                                {cl.name}
+                              </td>
+                              <td className="px-3 py-2 text-slate-600 font-semibold whitespace-nowrap">
+                                {cl.province || '—'}
+                              </td>
+                              <td className="px-3 py-2 text-slate-600 whitespace-nowrap">
+                                {agentName}
+                              </td>
+                              <td className="px-3 py-2 text-center font-black text-purple-700 whitespace-nowrap">
+                                {kitQty}
+                              </td>
+                              <td className="px-3 py-2">
+                                {persSupports.length > 0 ? (
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {persSupports.map((sup) => (
+                                      <span
+                                        key={sup.name}
+                                        className="inline-flex items-center px-2 py-0.5 rounded-md bg-purple-100 text-purple-900 border border-purple-200 text-[11px] font-bold"
+                                      >
+                                        {sup.qty}x {sup.name}
+                                      </span>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <span className="text-[11px] text-slate-400 italic">
+                                    Nessun supporto attivo
+                                  </span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {(fabbisognoMode !== 'custom' || renderedUpdates.length > 0) && (
             <div className="p-4 grid grid-cols-1 md:grid-cols-2 gap-4">
               {renderedUpdates.map(({ upd, stats }) => {
                 const { visibleItems, expectedKits: updateExpectedKits, delivKits, itemStats } = stats;
@@ -3676,6 +3800,7 @@ function RequirementsTotalsTab({ companies, updates, clients, deliveries }) {
                 );
               })}
             </div>
+            )}
           </div>
         );
       })}
