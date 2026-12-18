@@ -173,6 +173,12 @@ function getClientFinishQty(compCfg, supportName, supportQty, finId) {
 function isCompanyCustomPricingForClient(clientObj, companyId) {
   if (!clientObj || !companyId) return false;
   const cfg = clientObj.companyConfigs?.[companyId];
+  if (cfg?.customSupports && typeof cfg.customSupports === 'object') {
+    const vals = Object.values(cfg.customSupports);
+    if (vals.length > 0) {
+      return vals.some(Boolean);
+    }
+  }
   if (cfg && (cfg.customPricing !== undefined || cfg.custom_pricing !== undefined)) {
     return Boolean(cfg.customPricing || cfg.custom_pricing);
   }
@@ -186,6 +192,30 @@ function isCompanyCustomPricingForClient(clientObj, companyId) {
   );
 }
 
+function isSupportCustomForClient(clientObj, companyId, supportName) {
+  if (!clientObj || !companyId || !supportName) return false;
+  const cfg = clientObj.companyConfigs?.[companyId];
+  const target = String(supportName).trim().toLowerCase();
+  if (cfg?.customSupports && typeof cfg.customSupports === 'object') {
+    const matchKey = Object.keys(cfg.customSupports).find(
+      (k) => k.trim().toLowerCase() === target
+    );
+    if (matchKey !== undefined) {
+      return Boolean(cfg.customSupports[matchKey]);
+    }
+    return false;
+  }
+  return isCompanyCustomPricingForClient(clientObj, companyId);
+}
+
+function isContentItemCustomForClient(item, clientObj, companyObj) {
+  const linked = item?.linkedEquipment ? String(item.linkedEquipment).trim() : '';
+  if (!linked || !clientObj || !companyObj?.id) return false;
+  const supportName = linked.includes('→') ? linked.split('→')[0].trim() : linked;
+  if (!supportName) return false;
+  return isSupportCustomForClient(clientObj, companyObj.id, supportName);
+}
+
 function hasAnyCustomPricing(clientObj) {
   if (!clientObj) return false;
   const compIds = Array.isArray(clientObj.companyIds) ? clientObj.companyIds : [];
@@ -197,31 +227,6 @@ function hasAnyCustomPricing(clientObj) {
       clientObj.custom_pricing ||
       clientObj.listini_personalizzati
   );
-}
-
-function suggestItemCustomizable(itemName) {
-  const name = String(itemName || '').trim().toLowerCase();
-  if (!name) return false;
-  if (
-    name.includes('campion') ||
-    name.includes('vetr') ||
-    name.includes('mazzett') ||
-    name.includes('tessut') ||
-    name.includes('etichett')
-  ) {
-    return false;
-  }
-  if (name.includes('listin') || name.includes('fotografic') || name.includes('catalog')) {
-    return true;
-  }
-  return false;
-}
-
-function isContentItemCustomizable(item) {
-  if (!item) return false;
-  if (item.customizable !== undefined) return Boolean(item.customizable);
-  if (item.isCustomizable !== undefined) return Boolean(item.isCustomizable);
-  return suggestItemCustomizable(item.name);
 }
 
 const CLIENT_IMPORTANCE_TAGS = [
@@ -505,7 +510,6 @@ export default function App() {
         name: item.name,
         unitQty,
         linkedEquipment: item.linkedEquipment || '',
-        customizable: isContentItemCustomizable(item),
         deliveredQty: customVal !== null ? customVal : unitQty * Math.max(1, Number(kitQuantity) || 1)
       };
     });
@@ -517,39 +521,44 @@ export default function App() {
     materialsList,
     kitQty,
     direction = -1,
-    skipCustomizable = false
+    clientObj = null
   ) => {
     const safeKitQty = Math.max(1, Number(kitQty) || 1);
     const itemsToAdjust = [];
     const updContentItems = Array.isArray(updateObj?.contentItems) ? updateObj.contentItems : [];
 
-    const isMaterialCustomizable = (mat) => {
-      if (mat && mat.customizable !== undefined) return Boolean(mat.customizable);
+    const isMaterialCustomForClient = (mat) => {
+      if (!clientObj || !companyId) return false;
       const matched = updContentItems.find(
         (it) => (mat?.id && it.id === mat.id) || (mat?.name && it.name === mat.name)
       );
-      if (matched) return isContentItemCustomizable(matched);
-      return suggestItemCustomizable(mat?.name);
+      const linked = mat?.linkedEquipment || matched?.linkedEquipment || '';
+      if (!linked) return false;
+      return isContentItemCustomForClient({ linkedEquipment: linked }, clientObj, { id: companyId });
     };
 
     if (Array.isArray(materialsList) && materialsList.length > 0) {
       materialsList.forEach((m) => {
-        if (skipCustomizable && isMaterialCustomizable(m)) return;
+        if (isMaterialCustomForClient(m)) return;
         itemsToAdjust.push({ name: m.name, qty: Number(m.deliveredQty) || 0 });
       });
     } else if (updContentItems.length > 0) {
       updContentItems.forEach((it) => {
-        if (skipCustomizable && isContentItemCustomizable(it)) return;
+        if (isMaterialCustomForClient(it)) return;
         itemsToAdjust.push({ name: it.name, qty: (Number(it.qty) || 1) * safeKitQty });
       });
     }
 
     if (updateObj && updateObj.title) {
-      const hasContentItems = updContentItems.length > 0 || (Array.isArray(materialsList) && materialsList.length > 0);
-      const shouldFallbackToTitle =
-        !skipCustomizable || (!hasContentItems && !suggestItemCustomizable(updateObj.title));
+      const hasContentItems =
+        updContentItems.length > 0 || (Array.isArray(materialsList) && materialsList.length > 0);
       const alreadyIncluded = itemsToAdjust.some((it) => matchItemNames(it.name, updateObj.title));
-      if (shouldFallbackToTitle && !alreadyIncluded && (!skipCustomizable || itemsToAdjust.length > 0 || !hasContentItems)) {
+      const allSkippedAsCustom =
+        hasContentItems &&
+        itemsToAdjust.length === 0 &&
+        clientObj &&
+        isCompanyCustomPricingForClient(clientObj, companyId);
+      if (!allSkippedAsCustom && !alreadyIncluded) {
         itemsToAdjust.push({ name: updateObj.title, qty: safeKitQty });
       }
     }
@@ -589,11 +598,10 @@ export default function App() {
     if (existingIndex >= 0) {
       const existingRec = deliveries[existingIndex];
       const compId = existingRec.companyId || (updateObj ? updateObj.companyId : activeCompanyId);
-      const skipCustomizable = isCompanyCustomPricingForClient(clientObj, compId);
-      if (existingRec.skipWarehouseMode === 'customizable_only') {
-        applyDeliveryToWarehouse(compId, updateObj, existingRec.deliveredMaterials, existingRec.quantity, +1, true);
+      if (existingRec.skipWarehouseMode === 'per_support' || existingRec.skipWarehouseMode === 'customizable_only') {
+        applyDeliveryToWarehouse(compId, updateObj, existingRec.deliveredMaterials, existingRec.quantity, +1, clientObj);
       } else if (!existingRec.skipWarehouse) {
-        applyDeliveryToWarehouse(compId, updateObj, existingRec.deliveredMaterials, existingRec.quantity, +1, false);
+        applyDeliveryToWarehouse(compId, updateObj, existingRec.deliveredMaterials, existingRec.quantity, +1, null);
       }
       const updated = [...deliveries];
       updated.splice(existingIndex, 1);
@@ -601,7 +609,7 @@ export default function App() {
     } else {
       const qty = Math.max(1, Number(defaultTargetQty) || 1);
       const compId = updateObj ? updateObj.companyId : activeCompanyId;
-      const skipCustomizable = isCompanyCustomPricingForClient(clientObj, compId);
+      const hasCustomSupports = isCompanyCustomPricingForClient(clientObj, compId);
       const mats = buildDefaultDeliveredMaterials(updateObj, qty, null, clientObj);
       const newRecord = {
         id: 'del_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
@@ -616,10 +624,10 @@ export default function App() {
         notes: '',
         alert: false,
         alertResolved: false,
-        skipWarehouse: skipCustomizable,
-        skipWarehouseMode: skipCustomizable ? 'customizable_only' : 'none'
+        skipWarehouse: hasCustomSupports,
+        skipWarehouseMode: 'per_support'
       };
-      applyDeliveryToWarehouse(compId, updateObj, mats, qty, -1, skipCustomizable);
+      applyDeliveryToWarehouse(compId, updateObj, mats, qty, -1, clientObj);
       updateDeliveriesCloud((prev) => [...prev, newRecord]);
     }
   };
@@ -672,12 +680,12 @@ export default function App() {
     if (existingIndex >= 0) {
       const updated = [...deliveries];
       const prevRec = updated[existingIndex];
-      if (prevRec.skipWarehouseMode === 'customizable_only') {
-        applyDeliveryToWarehouse(compId, updateObj, prevRec.deliveredMaterials, prevRec.quantity, +1, true);
+      if (prevRec.skipWarehouseMode === 'per_support' || prevRec.skipWarehouseMode === 'customizable_only') {
+        applyDeliveryToWarehouse(compId, updateObj, prevRec.deliveredMaterials, prevRec.quantity, +1, clientObj);
       } else if (!prevRec.skipWarehouse) {
-        applyDeliveryToWarehouse(compId, updateObj, prevRec.deliveredMaterials, prevRec.quantity, +1, false);
+        applyDeliveryToWarehouse(compId, updateObj, prevRec.deliveredMaterials, prevRec.quantity, +1, null);
       }
-      applyDeliveryToWarehouse(compId, updateObj, finalMaterials, safeQty, -1, skipWarehouse);
+      applyDeliveryToWarehouse(compId, updateObj, finalMaterials, safeQty, -1, clientObj);
 
       updated[existingIndex] = {
         ...prevRec,
@@ -691,7 +699,7 @@ export default function App() {
         alertResolved: effectiveAlert ? false : prevRec.alertResolved,
         deliveredAt: dateIso,
         skipWarehouse,
-        skipWarehouseMode: skipWarehouse ? 'customizable_only' : 'none'
+        skipWarehouseMode: 'per_support'
       };
       updateDeliveriesCloud(updated);
     } else {
@@ -711,9 +719,9 @@ export default function App() {
         alert: effectiveAlert,
         alertResolved: false,
         skipWarehouse,
-        skipWarehouseMode: skipWarehouse ? 'customizable_only' : 'none'
+        skipWarehouseMode: 'per_support'
       };
-      applyDeliveryToWarehouse(compId, updateObj, finalMaterials, safeQty, -1, skipWarehouse);
+      applyDeliveryToWarehouse(compId, updateObj, finalMaterials, safeQty, -1, clientObj);
       updateDeliveriesCloud((prev) => [...prev, newRecord]);
     }
   };
@@ -847,8 +855,8 @@ export default function App() {
               const clObj = clients.find((c) => c.id === del.clientId);
               const updObj = updates.find((u) => u.id === del.updateId);
               const cId = del.companyId || (updObj ? updObj.companyId : '');
-              if (del.skipWarehouseMode === 'customizable_only') {
-                applyDeliveryToWarehouse(cId, updObj, del.deliveredMaterials, del.quantity, +1, true);
+              if (del.skipWarehouseMode === 'per_support' || del.skipWarehouseMode === 'customizable_only') {
+                applyDeliveryToWarehouse(cId, updObj, del.deliveredMaterials, del.quantity, +1, clObj);
                 return;
               }
               const wasSkipped =
@@ -856,7 +864,7 @@ export default function App() {
                   ? Boolean(del.skipWarehouse)
                   : isCompanyCustomPricingForClient(clObj, cId);
               if (wasSkipped) return;
-              applyDeliveryToWarehouse(cId, updObj, del.deliveredMaterials, del.quantity, +1, false);
+              applyDeliveryToWarehouse(cId, updObj, del.deliveredMaterials, del.quantity, +1, null);
             }}
           />
         )}
@@ -2698,7 +2706,6 @@ function ClientDeliveryRow({
             name: item.name,
             unitQty,
             linkedEquipment: item.linkedEquipment || '',
-            customizable: isContentItemCustomizable(item),
             expectedQty: expectedForClient,
             deliveredQty: existingMat ? Number(existingMat.deliveredQty) : expectedForClient
           };
@@ -3296,83 +3303,104 @@ function RequirementsTotalsTab({ companies, updates, clients, deliveries }) {
 
   const computeUpdateRequirements = (upd, company, mode = fabbisognoMode) => {
     const allCompClients = clients.filter((c) => c.companyIds?.includes(company.id));
-    const customCompClients = allCompClients.filter((c) => isCompanyCustomPricingForClient(c, company.id));
-    const standardCompClients = allCompClients.filter((c) => !isCompanyCustomPricingForClient(c, company.id));
     const updItems = Array.isArray(upd.contentItems) ? upd.contentItems : [];
     const hasItems = updItems.length > 0;
 
     if (mode === 'custom') {
-      const visibleItems = hasItems ? updItems.filter((it) => isContentItemCustomizable(it)) : [];
-      if (hasItems && visibleItems.length === 0) {
+      const itemStats = updItems
+        .map((item) => {
+          const applicableClients = allCompClients.filter(
+            (cl) =>
+              isContentItemApplicableForClient(item, cl, company) &&
+              isContentItemCustomForClient(item, cl, company)
+          );
+          const unitQty = Number(item.qty) || 1;
+          const neededMatQty = applicableClients.reduce((sum, cl) => {
+            const clCfg = cl.companyConfigs?.[company.id] || {};
+            const baseQty = Math.max(1, Number(clCfg.quantity) || 1);
+            const customVal = clCfg.customMaterials?.[item.name];
+            return sum + (customVal !== undefined ? Number(customVal) : unitQty * baseQty);
+          }, 0);
+          const deliveredMatQty = deliveries
+            .filter((d) => {
+              if (d.updateId !== upd.id || !d.delivered) return false;
+              const cl = clientById.get(d.clientId);
+              return Boolean(cl && isContentItemCustomForClient(item, cl, company));
+            })
+            .reduce((sum, d) => {
+              const foundMat = d.deliveredMaterials?.find((m) => m.id === item.id || m.name === item.name);
+              return sum + (foundMat ? Number(foundMat.deliveredQty) || 0 : 0);
+            }, 0);
+          return {
+            item,
+            applicableCount: applicableClients.length,
+            totalPoolCount: allCompClients.length,
+            neededMatQty,
+            deliveredMatQty,
+            missingMatQty: Math.max(0, neededMatQty - deliveredMatQty)
+          };
+        })
+        .filter((stat) => stat.applicableCount > 0 || stat.deliveredMatQty > 0);
+
+      const visibleItems = itemStats.map((s) => s.item);
+      const customClients = allCompClients.filter((c) => isCompanyCustomPricingForClient(c, company.id));
+      const eligibleClients = hasItems
+        ? allCompClients.filter((cl) =>
+            updItems.some(
+              (item) =>
+                isContentItemApplicableForClient(item, cl, company) &&
+                isContentItemCustomForClient(item, cl, company)
+            )
+          )
+        : customClients;
+
+      if (hasItems && visibleItems.length === 0 && eligibleClients.length === 0) {
         return { shouldShow: false, visibleItems: [], eligibleClients: [], expectedKits: 0, delivKits: 0, itemStats: [] };
       }
-      const eligibleClients = hasItems
-        ? customCompClients.filter((cl) => visibleItems.some((item) => isContentItemApplicableForClient(item, cl, company)))
-        : customCompClients;
+
+      const eligibleIdSet = new Set(eligibleClients.map((cl) => cl.id));
       const expectedKits = eligibleClients.reduce(
         (sum, cl) => sum + Math.max(1, Number(cl.companyConfigs?.[company.id]?.quantity) || 1),
         0
       );
-      const modeDeliveries = deliveries.filter(
-        (d) => d.updateId === upd.id && d.delivered && isCompanyCustomPricingForClient(clientById.get(d.clientId), company.id)
-      );
-      const delivKits = modeDeliveries.reduce((sum, d) => sum + (Number(d.quantity) || 1), 0);
-      const itemStats = visibleItems.map((item) => {
-        const applicableClients = customCompClients.filter((cl) =>
-          isContentItemApplicableForClient(item, cl, company)
-        );
-        const unitQty = Number(item.qty) || 1;
-        const neededMatQty = applicableClients.reduce((sum, cl) => {
-          const clCfg = cl.companyConfigs?.[company.id] || {};
-          const baseQty = Math.max(1, Number(clCfg.quantity) || 1);
-          const customVal = clCfg.customMaterials?.[item.name];
-          return sum + (customVal !== undefined ? Number(customVal) : unitQty * baseQty);
-        }, 0);
-        const deliveredMatQty = modeDeliveries.reduce((sum, d) => {
-          const foundMat = d.deliveredMaterials?.find((m) => m.id === item.id || m.name === item.name);
-          return sum + (foundMat ? Number(foundMat.deliveredQty) || 0 : 0);
-        }, 0);
-        return {
-          item,
-          applicableCount: applicableClients.length,
-          totalPoolCount: customCompClients.length,
-          neededMatQty,
-          deliveredMatQty,
-          missingMatQty: Math.max(0, neededMatQty - deliveredMatQty)
-        };
-      });
+      const delivKits = deliveries
+        .filter((d) => d.updateId === upd.id && d.delivered && eligibleIdSet.has(d.clientId))
+        .reduce((sum, d) => sum + (Number(d.quantity) || 1), 0);
+
       return { shouldShow: true, visibleItems, eligibleClients, expectedKits, delivKits, itemStats };
     }
 
-    // Standard mode: non-customizable items apply to all clients; customizable items exclude custom-pricing clients
+    // Standard mode: include unlinked items and linked items where client did NOT mark that support as Pers.
     const visibleItems = updItems;
+    const standardClients = allCompClients.filter((c) => !isCompanyCustomPricingForClient(c, company.id));
     const eligibleClients = hasItems
       ? allCompClients.filter((cl) =>
           visibleItems.some(
             (item) =>
-              (!isContentItemCustomizable(item) || !isCompanyCustomPricingForClient(cl, company.id)) &&
-              isContentItemApplicableForClient(item, cl, company)
+              isContentItemApplicableForClient(item, cl, company) &&
+              !isContentItemCustomForClient(item, cl, company)
           )
         )
-      : standardCompClients;
+      : standardClients;
+    const eligibleIdSet = new Set(eligibleClients.map((cl) => cl.id));
     const expectedKits = eligibleClients.reduce(
       (sum, cl) => sum + Math.max(1, Number(cl.companyConfigs?.[company.id]?.quantity) || 1),
       0
     );
-    const hasAnyStandardItem = visibleItems.some((it) => !isContentItemCustomizable(it));
-    const updDeliveries = deliveries.filter((d) => {
-      if (d.updateId !== upd.id || !d.delivered) return false;
-      const cl = clientById.get(d.clientId);
-      if (!cl) return true;
-      if (hasItems && hasAnyStandardItem) return true;
-      return !isCompanyCustomPricingForClient(cl, company.id);
-    });
-    const delivKits = updDeliveries.reduce((sum, d) => sum + (Number(d.quantity) || 1), 0);
+    const delivKits = deliveries
+      .filter((d) => {
+        if (d.updateId !== upd.id || !d.delivered) return false;
+        const cl = clientById.get(d.clientId);
+        if (!cl) return true;
+        return eligibleIdSet.has(cl.id);
+      })
+      .reduce((sum, d) => sum + (Number(d.quantity) || 1), 0);
+
     const itemStats = visibleItems.map((item) => {
-      const isItemCustom = isContentItemCustomizable(item);
-      const clientPool = isItemCustom ? standardCompClients : allCompClients;
-      const applicableClients = clientPool.filter((cl) =>
-        isContentItemApplicableForClient(item, cl, company)
+      const applicableClients = allCompClients.filter(
+        (cl) =>
+          isContentItemApplicableForClient(item, cl, company) &&
+          !isContentItemCustomForClient(item, cl, company)
       );
       const unitQty = Number(item.qty) || 1;
       const neededMatQty = applicableClients.reduce((sum, cl) => {
@@ -3384,9 +3412,8 @@ function RequirementsTotalsTab({ companies, updates, clients, deliveries }) {
       const deliveredMatQty = deliveries
         .filter((d) => {
           if (d.updateId !== upd.id || !d.delivered) return false;
-          if (!isItemCustom) return true;
           const cl = clientById.get(d.clientId);
-          return !cl || !isCompanyCustomPricingForClient(cl, company.id);
+          return !cl || !isContentItemCustomForClient(item, cl, company);
         })
         .reduce((sum, d) => {
           const foundMat = d.deliveredMaterials?.find((m) => m.id === item.id || m.name === item.name);
@@ -3395,7 +3422,7 @@ function RequirementsTotalsTab({ companies, updates, clients, deliveries }) {
       return {
         item,
         applicableCount: applicableClients.length,
-        totalPoolCount: clientPool.length,
+        totalPoolCount: allCompClients.length,
         neededMatQty,
         deliveredMatQty,
         missingMatQty: Math.max(0, neededMatQty - deliveredMatQty)
@@ -3512,11 +3539,11 @@ function RequirementsTotalsTab({ companies, updates, clients, deliveries }) {
         </div>
         {fabbisognoMode === 'custom' ? (
           <div className="text-xs text-purple-800 bg-purple-50 border border-purple-200 rounded-xl px-3 py-2 font-medium">
-            Stai visualizzando esclusivamente le righe <strong>Personalizzabili</strong> (listini, fotografici, cataloghi) delle coppie cliente-azienda con <strong>Listini Personalizzati</strong> attivi.
+            Stai visualizzando esclusivamente le righe vincolate a supporti marcati come <strong>Pers.</strong> nella dotazione dei clienti (escluse dal Fabbisogno Standard e dallo scarico Magazzino).
           </div>
         ) : (
           <div className="text-xs text-slate-500">
-            Per i clienti con <strong>Listini Personalizzati</strong> attivi esclude solo le righe <strong>Personalizzabili</strong> (listini/cataloghi), mantenendo inclusi campioni, mazzette e vetri.
+            Esclude automaticamente solo le righe vincolate a supporti marcati come <strong>Pers.</strong> nella dotazione del singolo cliente.
           </div>
         )}
       </div>
@@ -3616,11 +3643,6 @@ function RequirementsTotalsTab({ companies, updates, clients, deliveries }) {
                               >
                                 <div className="flex items-center flex-wrap gap-1 min-w-0">
                                   <span className="font-bold text-slate-800">{item.name}</span>
-                                  {isContentItemCustomizable(item) && (
-                                    <span className="text-[9px] bg-purple-50 text-purple-700 border border-purple-200 px-1.5 py-0.2 rounded font-bold">
-                                      Personalizzabile
-                                    </span>
-                                  )}
                                   {item.linkedEquipment && (
                                     <span className="text-[9px] bg-amber-50 text-amber-900 border border-amber-200 px-1.5 py-0.2 rounded font-bold">
                                       🔗 {item.linkedEquipment}
@@ -4657,11 +4679,25 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
         }
       });
 
+      const customSupportsMap = {};
+      supports.forEach((s) => {
+        if (cfg.customSupports && cfg.customSupports[s] !== undefined) {
+          customSupportsMap[s] = Boolean(cfg.customSupports[s]);
+        } else {
+          customSupportsMap[s] = Boolean(cfg.customPricing);
+        }
+      });
+      const anyCustomSupport =
+        supports.length > 0
+          ? Object.values(customSupportsMap).some(Boolean)
+          : Boolean(cfg.customPricing);
+
       const maxQty = Math.max(1, ...Object.values(custom).map((q) => Number(q) || 0));
       finalizedConfigs[cId] = {
         enabled: true,
         quantity: maxQty,
-        customPricing: Boolean(cfg.customPricing),
+        customPricing: anyCustomSupport,
+        customSupports: customSupportsMap,
         customMaterials: custom,
         fixedSupports: custom,
         supportDetails: cfg.supportDetails && typeof cfg.supportDetails === 'object' ? cfg.supportDetails : {}
@@ -4741,11 +4777,26 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
         }
       });
 
+      const customSupportsMap = {};
+      const legacyCustomPricing = isCompanyCustomPricingForClient(cl, id);
+      supports.forEach((s) => {
+        if (existingCfg?.customSupports && existingCfg.customSupports[s] !== undefined) {
+          customSupportsMap[s] = Boolean(existingCfg.customSupports[s]);
+        } else {
+          customSupportsMap[s] = legacyCustomPricing;
+        }
+      });
+      const anyCustomSupport =
+        supports.length > 0
+          ? Object.values(customSupportsMap).some(Boolean)
+          : legacyCustomPricing;
+
       const maxQty = Math.max(1, ...Object.values(custom).map((q) => Number(q) || 0));
       restored[id] = {
         enabled: true,
         quantity: maxQty,
-        customPricing: isCompanyCustomPricingForClient(cl, id),
+        customPricing: anyCustomSupport,
+        customSupports: customSupportsMap,
         customMaterials: custom,
         fixedSupports: custom,
         supportDetails: existingCfg?.supportDetails ? { ...existingCfg.supportDetails } : {}
@@ -5040,7 +5091,7 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
 
             {cfg.enabled && (
               <div className="space-y-2 pt-1.5 border-t border-indigo-100">
-                {/* Toggle per singola azienda: Listini Personalizzati (no scarico magazzino) */}
+                {/* Toggle rapido per tutti i supporti dell'azienda: Pers. (no scarico magazzino) */}
                 <label
                   className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer transition-colors ${
                     cfg.customPricing
@@ -5054,18 +5105,23 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
                       checked={Boolean(cfg.customPricing)}
                       onChange={(e) => {
                         const checked = e.target.checked;
+                        const nextCustomSupports = {};
+                        companySupports.forEach((s) => {
+                          nextCustomSupports[s] = checked;
+                        });
                         setter((prevConfigs) => ({
                           ...prevConfigs,
                           [comp.id]: {
                             ...(prevConfigs[comp.id] || cfg),
                             enabled: true,
-                            customPricing: checked
+                            customPricing: checked,
+                            customSupports: nextCustomSupports
                           }
                         }));
                       }}
                       className="rounded text-purple-600 focus:ring-purple-500"
                     />
-                    <span className="truncate">Listini Personalizzati (no scarico magazzino)</span>
+                    <span className="truncate">Pers. su tutti i supporti (no scarico magazzino)</span>
                   </div>
                   {cfg.customPricing && (
                     <span className="text-[9px] bg-white/20 px-1.5 py-0.5 rounded uppercase flex-shrink-0">
@@ -5102,6 +5158,11 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
                       currentVal
                     );
 
+                    const isSupportPers =
+                      cfg.customSupports && cfg.customSupports[supportName] !== undefined
+                        ? Boolean(cfg.customSupports[supportName])
+                        : Boolean(cfg.customPricing);
+
                     return (
                       <div
                         key={supportName}
@@ -5120,6 +5181,45 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
                           >
                             {supportName}
                           </span>
+
+                          <label
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-bold cursor-pointer select-none transition-colors ${
+                              isSupportPers
+                                ? 'bg-purple-100 text-purple-800 border-purple-300'
+                                : 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-purple-50 hover:text-purple-700'
+                            }`}
+                            title="Personalizzato (no scarico magazzino per questo supporto)"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={isSupportPers}
+                              onChange={(e) => {
+                                const checked = e.target.checked;
+                                setter((prevConfigs) => {
+                                  const curr = prevConfigs[comp.id] || cfg;
+                                  const nextCustomSupports = { ...(curr.customSupports || {}) };
+                                  companySupports.forEach((s) => {
+                                    if (nextCustomSupports[s] === undefined) {
+                                      nextCustomSupports[s] = Boolean(curr.customPricing);
+                                    }
+                                  });
+                                  nextCustomSupports[supportName] = checked;
+                                  const anyPers = Object.values(nextCustomSupports).some(Boolean);
+                                  return {
+                                    ...prevConfigs,
+                                    [comp.id]: {
+                                      ...curr,
+                                      enabled: true,
+                                      customSupports: nextCustomSupports,
+                                      customPricing: anyPers
+                                    }
+                                  };
+                                });
+                              }}
+                              className="w-3 h-3 rounded text-purple-600 focus:ring-purple-500"
+                            />
+                            <span>Pers.</span>
+                          </label>
 
                           {totalSamples > 0 && (
                             <button
@@ -6344,13 +6444,11 @@ function CompaniesUpdatesTab({ companies, setCompanies, updates, setUpdates, set
   const [updateTitle, setUpdateTitle] = useState('');
   const [updateYear, setUpdateYear] = useState(String(new Date().getFullYear()));
   const [contentItems, setContentItems] = useState([
-    { id: 'item_init_1', name: 'Catalogo', qty: 1, linkedEquipment: '', customizable: true }
+    { id: 'item_init_1', name: 'Catalogo', qty: 1, linkedEquipment: '' }
   ]);
   const [newItemName, setNewItemName] = useState('');
   const [newItemQty, setNewItemQty] = useState(1);
   const [newItemLinkedEquipment, setNewItemLinkedEquipment] = useState('');
-  const [newItemCustomizable, setNewItemCustomizable] = useState(false);
-  const [newItemCustomizableManual, setNewItemCustomizableManual] = useState(false);
 
   // Stato modale Campionario Strutturato per singolo supporto fisso
   const [catalogModal, setCatalogModal] = useState(null); // { companyId, supportName }
@@ -6608,27 +6706,22 @@ function CompaniesUpdatesTab({ companies, setCompanies, updates, setUpdates, set
         id: 'item_' + Date.now() + '_' + Math.random().toString(36).substring(2, 5),
         name: newItemName.trim(),
         qty: Math.max(1, parseInt(newItemQty, 10) || 1),
-        linkedEquipment: newItemLinkedEquipment || '',
-        customizable: Boolean(newItemCustomizable)
+        linkedEquipment: newItemLinkedEquipment || ''
       }
     ]);
     setNewItemName('');
     setNewItemQty(1);
     setNewItemLinkedEquipment('');
-    setNewItemCustomizable(false);
-    setNewItemCustomizableManual(false);
   };
 
   const resetUpdateForm = () => {
     setEditingUpdateId(null);
     setUpdateTitle('');
     setUpdateYear(String(new Date().getFullYear()));
-    setContentItems([{ id: 'item_' + Date.now(), name: 'Catalogo', qty: 1, linkedEquipment: '', customizable: true }]);
+    setContentItems([{ id: 'item_' + Date.now(), name: 'Catalogo', qty: 1, linkedEquipment: '' }]);
     setNewItemName('');
     setNewItemQty(1);
     setNewItemLinkedEquipment('');
-    setNewItemCustomizable(false);
-    setNewItemCustomizableManual(false);
   };
 
   const handleSaveUpdate = (e) => {
@@ -6675,8 +6768,7 @@ function CompaniesUpdatesTab({ companies, setCompanies, updates, setUpdates, set
       Array.isArray(upd.contentItems)
         ? upd.contentItems.map((it) => ({
             ...it,
-            linkedEquipment: it.linkedEquipment || '',
-            customizable: it.customizable !== undefined ? Boolean(it.customizable) : suggestItemCustomizable(it.name)
+            linkedEquipment: it.linkedEquipment || ''
           }))
         : []
     );
@@ -7062,7 +7154,7 @@ function CompaniesUpdatesTab({ companies, setCompanies, updates, setUpdates, set
                     key={it.id}
                     className="bg-white border border-slate-200 rounded-xl p-2.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 shadow-2xs"
                   >
-                    {/* Quantità e Nome del materiale + badge Personalizzabile */}
+                    {/* Quantità e Nome del materiale */}
                     <div className="flex items-center space-x-2 min-w-0 flex-1">
                       <span className="bg-slate-100 text-slate-800 font-bold text-xs px-2 py-1 rounded-lg border border-slate-200 flex-shrink-0">
                         {it.qty}x
@@ -7070,26 +7162,6 @@ function CompaniesUpdatesTab({ companies, setCompanies, updates, setUpdates, set
                       <span className="text-xs font-bold text-slate-800 truncate" title={it.name}>
                         {it.name}
                       </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setContentItems((prev) =>
-                            prev.map((item) =>
-                              item.id === it.id
-                                ? { ...item, customizable: !isContentItemCustomizable(item) }
-                                : item
-                            )
-                          )
-                        }
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold border transition-colors flex-shrink-0 ${
-                          isContentItemCustomizable(it)
-                            ? 'bg-purple-100 text-purple-800 border-purple-300 hover:bg-purple-200'
-                            : 'bg-slate-100 text-slate-500 border-slate-200 hover:bg-slate-200'
-                        }`}
-                        title="Clicca per attivare/disattivare: se attivo, per i clienti con Listini Personalizzati questa riga non scarica il Magazzino e va in Fabbisogno Personalizzati"
-                      >
-                        {isContentItemCustomizable(it) ? 'Personalizzabile' : 'Standard'}
-                      </button>
                     </div>
 
                     {/* Menu opzionale Vincola a dotazione cliente */}
@@ -7150,13 +7222,7 @@ function CompaniesUpdatesTab({ companies, setCompanies, updates, setUpdates, set
                   type="text"
                   placeholder="Materiale (es. Listino, Vetro specchio...)"
                   value={newItemName}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setNewItemName(val);
-                    if (!newItemCustomizableManual) {
-                      setNewItemCustomizable(suggestItemCustomizable(val));
-                    }
-                  }}
+                  onChange={(e) => setNewItemName(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
                       e.preventDefault();
@@ -7195,21 +7261,6 @@ function CompaniesUpdatesTab({ companies, setCompanies, updates, setUpdates, set
                   +
                 </button>
               </div>
-              <label className="inline-flex items-center gap-2 text-[11px] font-semibold text-slate-700 cursor-pointer select-none pt-0.5">
-                <input
-                  type="checkbox"
-                  checked={newItemCustomizable}
-                  onChange={(e) => {
-                    setNewItemCustomizableManual(true);
-                    setNewItemCustomizable(e.target.checked);
-                  }}
-                  className="rounded border-slate-300 text-purple-600 focus:ring-purple-500"
-                />
-                <span>Personalizzabile (Listino/Fotografico)</span>
-                <span className="text-[10px] font-normal text-slate-400">
-                  (escluso da Magazzino/Fabbisogno Standard per clienti con listini personalizzati)
-                </span>
-              </label>
             </div>
           </div>
 
@@ -7251,14 +7302,6 @@ function CompaniesUpdatesTab({ companies, setCompanies, updates, setUpdates, set
                           className="text-[11px] bg-indigo-50 text-indigo-700 px-2 py-1 rounded-lg font-semibold border border-indigo-100 flex items-center gap-1.5"
                         >
                           <span>{it.qty}x {it.name}</span>
-                          {isContentItemCustomizable(it) && (
-                            <span
-                              className="bg-purple-100 text-purple-800 border border-purple-300 text-[10px] px-1.5 py-0.2 rounded font-bold"
-                              title="Riga personalizzabile (listino/fotografico/catalogo)"
-                            >
-                              Personalizzabile
-                            </span>
-                          )}
                           {it.linkedEquipment && (
                             <span
                               className="bg-amber-100 text-amber-900 border border-amber-300 text-[10px] px-1.5 py-0.2 rounded font-bold"
