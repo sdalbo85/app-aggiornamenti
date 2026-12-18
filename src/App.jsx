@@ -2896,6 +2896,7 @@ const agentClients = useMemo(() => {
                   const premMissing = Math.max(0, gift.premiumQty - gift.premiumDelivered);
                   const stdMissing = Math.max(0, gift.standardQty - gift.standardDelivered);
                   const allDone = premMissing === 0 && stdMissing === 0;
+                  const hasAnyDelivered = gift.premiumDelivered > 0 || gift.standardDelivered > 0;
                   const isVip = Array.isArray(client.tags) && client.tags.includes('vip');
                   const nowIso = new Date().toISOString();
 
@@ -2922,6 +2923,28 @@ const agentClients = useMemo(() => {
                               <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
                                 ✓ Consegnato
                               </span>
+                            )}
+                            {hasAnyDelivered && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (!window.confirm(`Vuoi annullare la consegna per ${client.name}?`)) {
+                                    return;
+                                  }
+                                  updateAgentClientGift(client.id, (curr) => ({
+                                    ...curr,
+                                    premiumDelivered: 0,
+                                    standardDelivered: 0,
+                                    premiumDeliveredAt: null,
+                                    standardDeliveredAt: null
+                                  }));
+                                }}
+                                className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 hover:bg-rose-50 text-slate-600 hover:text-rose-700 border border-slate-200 hover:border-rose-200 transition-colors"
+                                title="Annulla consegna e riporta a 0 le quantità consegnate"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                <span>Annulla consegna</span>
+                              </button>
                             )}
                           </div>
                           {gift.notes && (
