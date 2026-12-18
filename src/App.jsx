@@ -5,7 +5,7 @@ import {
   Shield, WifiOff, Package, LogOut, Lock, Mail,
   UserCheck, Layers, ClipboardList, CheckCircle2, Clock,
   RotateCcw, Box, ChevronDown, ChevronUp, Download,
-  Folder, FolderOpen, RefreshCw, Cloud
+  Folder, FolderOpen, RefreshCw, Cloud, Gift
 } from 'lucide-react';
 
 const SUPABASE_URL = 'https://kzwnfaxucuhxaowisqpb.supabase.co';
@@ -280,6 +280,7 @@ export default function App() {
   const [deliveries, setDeliveries] = useState([]);
   const [warehouseItems, setWarehouseItems] = useState([]);
   const [missingReports, setMissingReports] = useState([]);
+  const [christmasGifts, setChristmasGifts] = useState([]);
 
   const [activeCompanyId, setActiveCompanyId] = useState('');
   const [activeUpdateId, setActiveUpdateId] = useState('');
@@ -335,6 +336,7 @@ export default function App() {
       if (Array.isArray(map.deliveries)) setDeliveries(map.deliveries);
       if (Array.isArray(map.warehouse)) setWarehouseItems(map.warehouse);
       if (Array.isArray(map.missing_reports)) setMissingReports(map.missing_reports);
+      if (Array.isArray(map.christmas_gifts)) setChristmasGifts(map.christmas_gifts);
 
       setCloudStatus('synced');
       setCloudErrorMsg('');
@@ -417,6 +419,14 @@ export default function App() {
     setMissingReports((prev) => {
       const next = typeof updater === 'function' ? updater(prev) : updater;
       saveKeyToCloud('missing_reports', next);
+      return next;
+    });
+  };
+
+  const updateChristmasGiftsCloud = (updater) => {
+    setChristmasGifts((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      saveKeyToCloud('christmas_gifts', next);
       return next;
     });
   };
@@ -873,6 +883,8 @@ export default function App() {
             setWarehouseItems={updateWarehouseCloud}
             missingReports={missingReports}
             setMissingReports={updateMissingReportsCloud}
+            christmasGifts={christmasGifts}
+            setChristmasGifts={updateChristmasGiftsCloud}
             onRestoreWarehouseFromDelivery={(del) => {
               const clObj = clients.find((c) => c.id === del.clientId);
               const updObj = updates.find((u) => u.id === del.updateId);
@@ -3058,6 +3070,8 @@ function OfficeView({
   setWarehouseItems,
   missingReports = [],
   setMissingReports,
+  christmasGifts = [],
+  setChristmasGifts,
   onRestoreWarehouseFromDelivery
 }) {
   const [activeTab, setActiveTab] = useState('dashboard');
@@ -3090,6 +3104,7 @@ function OfficeView({
           { id: 'alerts', label: 'Alert Materiali', icon: AlertTriangle, badge: activeAlertsCount },
           { id: 'clients', label: 'Gestione Clienti', icon: Users },
           { id: 'companies', label: 'Aziende & Cataloghi', icon: Building2 },
+          { id: 'christmas', label: 'Regali di Natale', icon: Gift },
           { id: 'agents', label: 'Anagrafica Agenti', icon: Shield }
         ].map((tab) => {
           const Icon = tab.icon;
@@ -3188,6 +3203,14 @@ function OfficeView({
           setDeliveries={setDeliveries}
         />
       )}
+      {activeTab === 'christmas' && (
+        <ChristmasGiftsTab
+          agents={agents}
+          clients={clients}
+          christmasGifts={christmasGifts}
+          setChristmasGifts={setChristmasGifts}
+        />
+      )}
       {activeTab === 'agents' && (
         <AgentsManagerTab
           agents={agents}
@@ -3195,6 +3218,759 @@ function OfficeView({
           clients={clients}
           setClients={setClients}
         />
+      )}
+    </div>
+  );
+}
+
+function ChristmasGiftsTab({ agents = [], clients = [], christmasGifts = [], setChristmasGifts }) {
+  const [selectedYear, setSelectedYear] = useState('2026');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [agentFilter, setAgentFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all'); // 'all' | 'configured' | 'pending' | 'delivered'
+
+  // Form rapido aggiunta regalo
+  const [formClientId, setFormClientId] = useState('');
+  const [formRecipient, setFormRecipient] = useState('');
+  const [formType, setFormType] = useState('premium');
+  const [formQuantity, setFormQuantity] = useState(1);
+  const [formNotes, setFormNotes] = useState('');
+
+  // Pop-up gestione regali singolo cliente
+  const [modalClientId, setModalClientId] = useState(null);
+  const [modalRecipient, setModalRecipient] = useState('');
+  const [modalType, setModalType] = useState('premium');
+  const [modalQuantity, setModalQuantity] = useState(1);
+  const [modalNotes, setModalNotes] = useState('');
+
+  const safeClients = Array.isArray(clients) ? clients : [];
+  const safeAgents = Array.isArray(agents) ? agents : [];
+  const safeGifts = Array.isArray(christmasGifts) ? christmasGifts : [];
+
+  const agentById = useMemo(() => new Map(safeAgents.map((a) => [a.id, a])), [safeAgents]);
+  const clientById = useMemo(() => new Map(safeClients.map((c) => [c.id, c])), [safeClients]);
+  const fieldAgents = useMemo(() => safeAgents.filter((a) => a.role === 'agent'), [safeAgents]);
+
+  const availableYears = useMemo(() => {
+    const yrs = new Set(['2025', '2026', '2027', '2028']);
+    safeGifts.forEach((g) => {
+      if (g?.year) yrs.add(String(g.year));
+    });
+    return Array.from(yrs).sort((a, b) => Number(b) - Number(a));
+  }, [safeGifts]);
+
+  const yearGifts = useMemo(
+    () => safeGifts.filter((g) => String(g?.year || '2026') === String(selectedYear)),
+    [safeGifts, selectedYear]
+  );
+
+  const giftsByClientId = useMemo(() => {
+    const map = new Map();
+    yearGifts.forEach((g) => {
+      if (!g?.clientId) return;
+      if (!map.has(g.clientId)) map.set(g.clientId, []);
+      map.get(g.clientId).push(g);
+    });
+    return map;
+  }, [yearGifts]);
+
+  const summary = useMemo(() => {
+    const calc = (list) => {
+      const total = list.reduce((sum, g) => sum + Math.max(1, Number(g.quantity) || 1), 0);
+      const delivered = list
+        .filter((g) => Boolean(g.delivered))
+        .reduce((sum, g) => sum + Math.max(1, Number(g.quantity) || 1), 0);
+      return { total, delivered, missing: Math.max(0, total - delivered) };
+    };
+    const premiumList = yearGifts.filter((g) => (g.giftType || 'standard') === 'premium');
+    const standardList = yearGifts.filter((g) => (g.giftType || 'standard') !== 'premium');
+    return {
+      premium: calc(premiumList),
+      standard: calc(standardList)
+    };
+  }, [yearGifts]);
+
+  const agentBreakdown = useMemo(() => {
+    const byAgent = new Map();
+    safeAgents.forEach((ag) => {
+      if (ag.role === 'agent') {
+        byAgent.set(ag.id, {
+          agentId: ag.id,
+          agentName: ag.name || 'Agente',
+          premTotal: 0,
+          premDelivered: 0,
+          stdTotal: 0,
+          stdDelivered: 0
+        });
+      }
+    });
+
+    yearGifts.forEach((g) => {
+      const cl = clientById.get(g.clientId);
+      const agId = cl?.agentId || '__unassigned__';
+      if (!byAgent.has(agId)) {
+        byAgent.set(agId, {
+          agentId: agId,
+          agentName: agentById.get(agId)?.name || 'Non assegnato',
+          premTotal: 0,
+          premDelivered: 0,
+          stdTotal: 0,
+          stdDelivered: 0
+        });
+      }
+      const row = byAgent.get(agId);
+      const qty = Math.max(1, Number(g.quantity) || 1);
+      const isPrem = (g.giftType || 'standard') === 'premium';
+      if (isPrem) {
+        row.premTotal += qty;
+        if (g.delivered) row.premDelivered += qty;
+      } else {
+        row.stdTotal += qty;
+        if (g.delivered) row.stdDelivered += qty;
+      }
+    });
+
+    return Array.from(byAgent.values())
+      .filter((r) => r.premTotal > 0 || r.stdTotal > 0 || fieldAgents.some((fa) => fa.id === r.agentId))
+      .sort((a, b) => (a.agentName || '').localeCompare(b.agentName || ''));
+  }, [yearGifts, safeAgents, clientById, agentById, fieldAgents]);
+
+  const filteredClients = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return safeClients
+      .filter((cl) => {
+        if (agentFilter && cl.agentId !== agentFilter) return false;
+        const clGifts = giftsByClientId.get(cl.id) || [];
+        if (statusFilter === 'configured' && clGifts.length === 0) return false;
+        if (statusFilter === 'pending' && !clGifts.some((g) => !g.delivered)) return false;
+        if (statusFilter === 'delivered' && (clGifts.length === 0 || clGifts.some((g) => !g.delivered))) {
+          return false;
+        }
+        if (q) {
+          const agName = (agentById.get(cl.agentId)?.name || '').toLowerCase();
+          const clName = (cl.name || '').toLowerCase();
+          const clProv = (cl.province || '').toLowerCase();
+          const matchesGift = clGifts.some(
+            (g) =>
+              (g.recipientName || '').toLowerCase().includes(q) ||
+              (g.notes || '').toLowerCase().includes(q)
+          );
+          if (!clName.includes(q) && !clProv.includes(q) && !agName.includes(q) && !matchesGift) {
+            return false;
+          }
+        }
+        return true;
+      })
+      .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+  }, [safeClients, agentFilter, statusFilter, searchQuery, giftsByClientId, agentById]);
+
+  const addGiftEntry = ({ clientId, recipientName, giftType, quantity, notes }) => {
+    if (!clientId || !recipientName.trim()) return false;
+    const newEntry = {
+      id: 'xmas_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
+      year: String(selectedYear),
+      clientId,
+      recipientName: recipientName.trim(),
+      giftType: giftType === 'premium' ? 'premium' : 'standard',
+      quantity: Math.max(1, parseInt(quantity, 10) || 1),
+      notes: (notes || '').trim(),
+      delivered: false,
+      deliveredAt: null,
+      createdAt: new Date().toISOString()
+    };
+    setChristmasGifts((prev) => [newEntry, ...(Array.isArray(prev) ? prev : [])]);
+    return true;
+  };
+
+  const handleQuickAddGift = (e) => {
+    e.preventDefault();
+    const ok = addGiftEntry({
+      clientId: formClientId,
+      recipientName: formRecipient,
+      giftType: formType,
+      quantity: formQuantity,
+      notes: formNotes
+    });
+    if (ok) {
+      setFormRecipient('');
+      setFormQuantity(1);
+      setFormNotes('');
+    }
+  };
+
+  const handleModalAddGift = (e) => {
+    e.preventDefault();
+    const ok = addGiftEntry({
+      clientId: modalClientId,
+      recipientName: modalRecipient,
+      giftType: modalType,
+      quantity: modalQuantity,
+      notes: modalNotes
+    });
+    if (ok) {
+      setModalRecipient('');
+      setModalQuantity(1);
+      setModalNotes('');
+    }
+  };
+
+  const handleToggleGiftDelivered = (giftId) => {
+    const nowIso = new Date().toISOString();
+    setChristmasGifts((prev) =>
+      (Array.isArray(prev) ? prev : []).map((g) =>
+        g.id === giftId
+          ? { ...g, delivered: !g.delivered, deliveredAt: !g.delivered ? nowIso : null }
+          : g
+      )
+    );
+  };
+
+  const handleUpdateGiftField = (giftId, patch) => {
+    setChristmasGifts((prev) =>
+      (Array.isArray(prev) ? prev : []).map((g) => (g.id === giftId ? { ...g, ...patch } : g))
+    );
+  };
+
+  const handleDeleteGift = (giftId) => {
+    setChristmasGifts((prev) => (Array.isArray(prev) ? prev : []).filter((g) => g.id !== giftId));
+  };
+
+  const handleExportExcel = () => {
+    const headers = [
+      'Anno',
+      'Cliente',
+      'Provincia',
+      'Agente',
+      'Destinatario / Ruolo',
+      'Tipologia',
+      'Quantità',
+      'Stato',
+      'Note'
+    ];
+    const rows = [];
+    filteredClients.forEach((cl) => {
+      const clGifts = giftsByClientId.get(cl.id) || [];
+      const agName = agentById.get(cl.agentId)?.name || '—';
+      clGifts.forEach((g) => {
+        rows.push([
+          selectedYear,
+          cl.name || '',
+          cl.province || '',
+          agName,
+          g.recipientName || '',
+          (g.giftType || 'standard') === 'premium' ? 'Premium' : 'Standard',
+          Math.max(1, Number(g.quantity) || 1),
+          g.delivered ? 'Consegnato' : 'Da consegnare',
+          g.notes || ''
+        ]);
+      });
+    });
+    exportToExcelCSV(`Regali_Natale_${selectedYear}`, headers, rows);
+  };
+
+  const modalClient = modalClientId ? clientById.get(modalClientId) : null;
+  const modalClientGifts = modalClientId ? giftsByClientId.get(modalClientId) || [] : [];
+
+  return (
+    <div className="space-y-6">
+      {/* Intestazione + Filtro Anno + Export */}
+      <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <div className="p-2 rounded-xl bg-rose-100 text-rose-700">
+            <Gift className="w-5 h-5" />
+          </div>
+          <div>
+            <h3 className="font-bold text-slate-900 text-base">Regali di Natale {selectedYear}</h3>
+            <p className="text-xs text-slate-500">
+              Gestione destinatari Premium e Standard per negozio (indipendente da cataloghi e magazzino)
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="text-xs font-bold text-slate-600">Anno:</label>
+          <select
+            value={selectedYear}
+            onChange={(e) => setSelectedYear(e.target.value)}
+            className="text-xs p-2 border border-slate-200 rounded-xl bg-slate-50 font-bold text-slate-800"
+          >
+            {availableYears.map((yr) => (
+              <option key={yr} value={yr}>
+                Natale {yr}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={handleExportExcel}
+            className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 transition-colors"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Esporta Excel</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Riepiloghi automatici Premium & Standard */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="bg-gradient-to-br from-amber-50 to-orange-50 border border-amber-200 rounded-2xl p-4 shadow-sm space-y-3">
+          <div className="flex items-center justify-between">
+            <span className="text-sm font-black text-amber-900">⭐ Regali PREMIUM ({selectedYear})</span>
+            <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-200/70 text-amber-900">
+              {summary.premium.total} totali
+            </span>
+          </div>
+          <div className="grid grid-cols-3 gap-2 text-center bg-white/90 p-2.5 rounded-xl border border-amber-200/80 text-xs">
+            <div>
+              <div className="text-slate-500 font-bold">Da fare</div>
+              <div className="text-lg font-black text-slate-900">{summary.premium.total}</div>
+            </div>
+            <div>
+              <div className="text-emerald-600 font-bold">Consegnati</div>
+              <div className="text-lg font-black text-emerald-600">{summary.premium.delivered}</div>
+            </div>
+            <div>
+              <div className="text-amber-600 font-bold">Mancanti</div>
+              <div className="text-lg font-black text-amber-600">{summary.premium.missing}</div>
+            </div>
+          </div>
+        </div>
+
+        <div className="bg-gradient-to-br from-indigo-50 to-slate-50 border border-indigo-200 rounded-2xl p-4 shadow-sm space-y-3">
+          <div className="flex items-center justify-between">
+            <span className="text-sm font-black text-indigo-900">🎁 Regali STANDARD ({selectedYear})</span>
+            <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-indigo-200/70 text-indigo-900">
+              {summary.standard.total} totali
+            </span>
+          </div>
+          <div className="grid grid-cols-3 gap-2 text-center bg-white/90 p-2.5 rounded-xl border border-indigo-200/80 text-xs">
+            <div>
+              <div className="text-slate-500 font-bold">Da fare</div>
+              <div className="text-lg font-black text-slate-900">{summary.standard.total}</div>
+            </div>
+            <div>
+              <div className="text-emerald-600 font-bold">Consegnati</div>
+              <div className="text-lg font-black text-emerald-600">{summary.standard.delivered}</div>
+            </div>
+            <div>
+              <div className="text-rose-600 font-bold">Mancanti</div>
+              <div className="text-lg font-black text-rose-600">{summary.standard.missing}</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Suddivisione per Agente */}
+      {agentBreakdown.length > 0 && (
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-100 bg-slate-50 flex items-center justify-between">
+            <h4 className="font-bold text-xs text-slate-700 uppercase tracking-wider">
+              Riepilogo Regali per Agente ({selectedYear})
+            </h4>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50/70 border-b border-slate-200 text-slate-500 font-bold text-[11px] uppercase">
+                <tr>
+                  <th className="px-4 py-2.5">Agente</th>
+                  <th className="px-4 py-2.5 text-center text-amber-800">Premium (Da fare / Cons. / Manc.)</th>
+                  <th className="px-4 py-2.5 text-center text-indigo-800">Standard (Da fare / Cons. / Manc.)</th>
+                  <th className="px-4 py-2.5 text-center">Totale Pezzi</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {agentBreakdown.map((row) => {
+                  const premMiss = Math.max(0, row.premTotal - row.premDelivered);
+                  const stdMiss = Math.max(0, row.stdTotal - row.stdDelivered);
+                  return (
+                    <tr key={row.agentId} className="hover:bg-slate-50">
+                      <td className="px-4 py-2.5 font-bold text-slate-900">{row.agentName}</td>
+                      <td className="px-4 py-2.5 text-center">
+                        <span className="font-black text-slate-800">{row.premTotal}</span>
+                        <span className="text-slate-400 mx-1">/</span>
+                        <span className="font-bold text-emerald-600">{row.premDelivered}</span>
+                        <span className="text-slate-400 mx-1">/</span>
+                        <span className={`font-bold ${premMiss > 0 ? 'text-amber-600' : 'text-slate-400'}`}>
+                          {premMiss}
+                        </span>
+                      </td>
+                      <td className="px-4 py-2.5 text-center">
+                        <span className="font-black text-slate-800">{row.stdTotal}</span>
+                        <span className="text-slate-400 mx-1">/</span>
+                        <span className="font-bold text-emerald-600">{row.stdDelivered}</span>
+                        <span className="text-slate-400 mx-1">/</span>
+                        <span className={`font-bold ${stdMiss > 0 ? 'text-rose-600' : 'text-slate-400'}`}>
+                          {stdMiss}
+                        </span>
+                      </td>
+                      <td className="px-4 py-2.5 text-center font-black text-slate-900">
+                        {row.premTotal + row.stdTotal}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Form rapido aggiunta destinatario/regalo */}
+      <form
+        onSubmit={handleQuickAddGift}
+        className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-3"
+      >
+        <h4 className="font-bold text-sm text-slate-900">
+          + Aggiungi Destinatario / Regalo ({selectedYear})
+        </h4>
+        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
+          <select
+            required
+            value={formClientId}
+            onChange={(e) => setFormClientId(e.target.value)}
+            className="sm:col-span-3 p-2.5 text-xs border border-slate-200 rounded-xl bg-white font-semibold"
+          >
+            <option value="">-- Seleziona Cliente --</option>
+            {[...safeClients]
+              .sort((a, b) => (a.name || '').localeCompare(b.name || ''))
+              .map((cl) => (
+                <option key={cl.id} value={cl.id}>
+                  {cl.name} ({cl.province || 'N.D.'})
+                </option>
+              ))}
+          </select>
+          <input
+            type="text"
+            required
+            placeholder="Destinatario o Ruolo (es. Mario Rossi - Direttore, Venditori)"
+            value={formRecipient}
+            onChange={(e) => setFormRecipient(e.target.value)}
+            className="sm:col-span-3 p-2.5 text-xs border border-slate-200 rounded-xl"
+          />
+          <select
+            value={formType}
+            onChange={(e) => setFormType(e.target.value)}
+            className="sm:col-span-2 p-2.5 text-xs border border-slate-200 rounded-xl bg-white font-bold"
+          >
+            <option value="premium">⭐ Premium</option>
+            <option value="standard">🎁 Standard</option>
+          </select>
+          <input
+            type="number"
+            min="1"
+            value={formQuantity}
+            onChange={(e) => setFormQuantity(e.target.value)}
+            className="sm:col-span-1 p-2.5 text-xs border border-slate-200 rounded-xl text-center font-bold"
+            title="Quantità"
+          />
+          <input
+            type="text"
+            placeholder="Note (es. Cesto, Consegnare a mano)"
+            value={formNotes}
+            onChange={(e) => setFormNotes(e.target.value)}
+            className="sm:col-span-2 p-2.5 text-xs border border-slate-200 rounded-xl"
+          />
+          <button
+            type="submit"
+            className="sm:col-span-1 py-2.5 px-3 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-xl transition-colors"
+          >
+            Aggiungi
+          </button>
+        </div>
+      </form>
+
+      {/* Ricerca e Elenco Clienti con i loro regali */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <div className="p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="font-bold text-sm text-slate-900">
+            Clienti &amp; Destinatari Regali ({filteredClients.length})
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                placeholder="Cerca cliente, agente, provincia..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl w-56"
+              />
+            </div>
+            <select
+              value={agentFilter}
+              onChange={(e) => setAgentFilter(e.target.value)}
+              className="text-xs p-1.5 border border-slate-200 rounded-xl bg-slate-50 font-semibold"
+            >
+              <option value="">Tutti gli Agenti</option>
+              {fieldAgents.map((ag) => (
+                <option key={ag.id} value={ag.id}>
+                  {ag.name}
+                </option>
+              ))}
+            </select>
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="text-xs p-1.5 border border-slate-200 rounded-xl bg-slate-50 font-semibold"
+            >
+              <option value="all">Tutti i Clienti</option>
+              <option value="configured">Solo con Regali ({giftsByClientId.size})</option>
+              <option value="pending">Con Regali da Consegnare</option>
+              <option value="delivered">Tutti Consegnati</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold text-[11px] uppercase">
+              <tr>
+                <th className="px-4 py-2.5">Cliente</th>
+                <th className="px-4 py-2.5">Prov.</th>
+                <th className="px-4 py-2.5">Agente</th>
+                <th className="px-4 py-2.5">Destinatari &amp; Regali ({selectedYear})</th>
+                <th className="px-4 py-2.5 text-right">Azioni</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {filteredClients.length === 0 ? (
+                <tr>
+                  <td colSpan="5" className="px-4 py-8 text-center text-slate-400">
+                    Nessun cliente trovato con i filtri selezionati.
+                  </td>
+                </tr>
+              ) : (
+                filteredClients.map((cl) => {
+                  const clGifts = giftsByClientId.get(cl.id) || [];
+                  const agName = agentById.get(cl.agentId)?.name || '—';
+                  const isVip = Array.isArray(cl.tags) && cl.tags.includes('vip');
+                  return (
+                    <tr key={cl.id} className="hover:bg-slate-50/80">
+                      <td className="px-4 py-2.5 font-bold text-slate-900 whitespace-nowrap">
+                        <div className="flex items-center gap-1.5">
+                          <span>{cl.name}</span>
+                          {isVip && <span title="VIP">⭐</span>}
+                        </div>
+                      </td>
+                      <td className="px-4 py-2.5 text-slate-600 font-semibold whitespace-nowrap">
+                        {cl.province || '—'}
+                      </td>
+                      <td className="px-4 py-2.5 text-slate-600 whitespace-nowrap">{agName}</td>
+                      <td className="px-4 py-2.5">
+                        {clGifts.length === 0 ? (
+                          <span className="text-[11px] text-slate-400 italic">Nessun regalo impostato</span>
+                        ) : (
+                          <div className="flex flex-wrap gap-1.5">
+                            {clGifts.map((g) => {
+                              const isPrem = (g.giftType || 'standard') === 'premium';
+                              const qty = Math.max(1, Number(g.quantity) || 1);
+                              return (
+                                <button
+                                  key={g.id}
+                                  type="button"
+                                  onClick={() => handleToggleGiftDelivered(g.id)}
+                                  title={`${g.delivered ? 'Consegnato' : 'Da consegnare'}${g.notes ? ` — Note: ${g.notes}` : ''} (clicca per cambiare stato)`}
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[11px] font-bold transition-colors ${
+                                    g.delivered
+                                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200 line-through'
+                                      : isPrem
+                                      ? 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
+                                      : 'bg-indigo-50 text-indigo-800 border-indigo-200 hover:bg-indigo-100'
+                                  }`}
+                                >
+                                  <span>{g.delivered ? '✓' : isPrem ? '⭐' : '🎁'}</span>
+                                  <span>
+                                    {qty}x {isPrem ? 'Premium' : 'Standard'}: {g.recipientName}
+                                  </span>
+                                  {g.notes && (
+                                    <span className="text-[10px] opacity-75 font-normal">({g.notes})</span>
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setModalClientId(cl.id);
+                            setModalRecipient('');
+                            setModalType('premium');
+                            setModalQuantity(1);
+                            setModalNotes('');
+                          }}
+                          className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-[11px] font-bold inline-flex items-center gap-1 transition-colors"
+                        >
+                          <Gift className="w-3.5 h-3.5" />
+                          <span>Gestisci Regali ({clGifts.length})</span>
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Pop-up Gestione Regali per Singolo Cliente */}
+      {modalClient && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-100 bg-rose-50/70 flex items-center justify-between">
+              <div>
+                <h4 className="font-bold text-base text-slate-900 flex items-center gap-2">
+                  <Gift className="w-4 h-4 text-rose-600" />
+                  <span>
+                    Regali di Natale {selectedYear} — {modalClient.name}
+                  </span>
+                </h4>
+                <p className="text-xs text-slate-500">
+                  Prov. {modalClient.province || 'N.D.'} · Agente:{' '}
+                  {agentById.get(modalClient.agentId)?.name || 'N.D.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalClientId(null)}
+                className="w-8 h-8 rounded-xl bg-white border border-slate-200 text-slate-500 hover:text-slate-800 font-bold"
+              >
+                ×
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4 flex-1">
+              {modalClientGifts.length === 0 ? (
+                <div className="p-4 rounded-xl border border-dashed border-slate-300 text-center text-xs text-slate-400">
+                  Nessun destinatario aggiunto per {selectedYear}. Usa il form qui sotto per aggiungerne uno.
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {modalClientGifts.map((g) => (
+                    <div
+                      key={g.id}
+                      className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 ${
+                        g.delivered ? 'bg-emerald-50/60 border-emerald-200' : 'bg-slate-50 border-slate-200'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(g.delivered)}
+                          onChange={() => handleToggleGiftDelivered(g.id)}
+                          className="rounded text-emerald-600 focus:ring-emerald-500"
+                          title="Segna come consegnato"
+                        />
+                        <input
+                          type="text"
+                          value={g.recipientName || ''}
+                          onChange={(e) => handleUpdateGiftField(g.id, { recipientName: e.target.value })}
+                          className="flex-1 min-w-[140px] p-1.5 text-xs font-bold bg-white border border-slate-200 rounded-lg"
+                          placeholder="Destinatario / Ruolo"
+                        />
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <select
+                          value={(g.giftType || 'standard') === 'premium' ? 'premium' : 'standard'}
+                          onChange={(e) => handleUpdateGiftField(g.id, { giftType: e.target.value })}
+                          className="p-1.5 text-xs font-bold bg-white border border-slate-200 rounded-lg"
+                        >
+                          <option value="premium">⭐ Premium</option>
+                          <option value="standard">🎁 Standard</option>
+                        </select>
+                        <input
+                          type="number"
+                          min="1"
+                          value={Math.max(1, Number(g.quantity) || 1)}
+                          onChange={(e) =>
+                            handleUpdateGiftField(g.id, {
+                              quantity: Math.max(1, parseInt(e.target.value, 10) || 1)
+                            })
+                          }
+                          className="w-14 p-1.5 text-xs font-black text-center bg-white border border-slate-200 rounded-lg"
+                        />
+                        <input
+                          type="text"
+                          value={g.notes || ''}
+                          onChange={(e) => handleUpdateGiftField(g.id, { notes: e.target.value })}
+                          placeholder="Note..."
+                          className="w-32 p-1.5 text-xs bg-white border border-slate-200 rounded-lg"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteGift(g.id)}
+                          className="p-1.5 text-rose-500 hover:bg-rose-100 rounded-lg"
+                          title="Elimina riga"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <form
+                onSubmit={handleModalAddGift}
+                className="pt-3 border-t border-slate-200 space-y-2"
+              >
+                <div className="text-xs font-bold text-slate-700">+ Aggiungi nuovo destinatario</div>
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                  <input
+                    type="text"
+                    required
+                    placeholder="Nome o Ruolo (es. Mario Rossi - Direttore)"
+                    value={modalRecipient}
+                    onChange={(e) => setModalRecipient(e.target.value)}
+                    className="sm:col-span-5 p-2 text-xs border border-slate-200 rounded-xl"
+                  />
+                  <select
+                    value={modalType}
+                    onChange={(e) => setModalType(e.target.value)}
+                    className="sm:col-span-3 p-2 text-xs font-bold border border-slate-200 rounded-xl bg-white"
+                  >
+                    <option value="premium">⭐ Premium</option>
+                    <option value="standard">🎁 Standard</option>
+                  </select>
+                  <input
+                    type="number"
+                    min="1"
+                    value={modalQuantity}
+                    onChange={(e) => setModalQuantity(e.target.value)}
+                    className="sm:col-span-1 p-2 text-xs font-bold text-center border border-slate-200 rounded-xl"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Note"
+                    value={modalNotes}
+                    onChange={(e) => setModalNotes(e.target.value)}
+                    className="sm:col-span-3 p-2 text-xs border border-slate-200 rounded-xl"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-xl transition-colors"
+                >
+                  + Aggiungi Destinatario
+                </button>
+              </form>
+            </div>
+
+            <div className="px-5 py-3 border-t border-slate-100 bg-slate-50 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setModalClientId(null)}
+                className="px-5 py-2 bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold rounded-xl"
+              >
+                Chiudi
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
