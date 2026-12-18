@@ -90,6 +90,16 @@ function matchItemNames(rawA, rawB) {
   return false;
 }
 
+const DEFAULT_EQUIPMENT = ['Catalogo', 'Mazzetta Laccati', 'Vetri'];
+
+function getCompanySupports(comp) {
+  if (!comp) return DEFAULT_EQUIPMENT;
+  if (Array.isArray(comp.standardEquipment) && comp.standardEquipment.length > 0) {
+    return comp.standardEquipment;
+  }
+  return DEFAULT_EQUIPMENT;
+}
+
 function isContentItemApplicableForClient(item, clientObj, companyObj) {
   const linked = item?.linkedEquipment ? String(item.linkedEquipment).trim() : '';
   if (!linked) return true;
@@ -539,13 +549,19 @@ export default function App() {
 
     if (Array.isArray(materialsList) && materialsList.length > 0) {
       materialsList.forEach((m) => {
-        if (isMaterialCustomForClient(m)) return;
-        itemsToAdjust.push({ name: m.name, qty: Number(m.deliveredQty) || 0 });
+        itemsToAdjust.push({
+          name: m.name,
+          qty: Number(m.deliveredQty) || 0,
+          isCustom: isMaterialCustomForClient(m)
+        });
       });
     } else if (updContentItems.length > 0) {
       updContentItems.forEach((it) => {
-        if (isMaterialCustomForClient(it)) return;
-        itemsToAdjust.push({ name: it.name, qty: (Number(it.qty) || 1) * safeKitQty });
+        itemsToAdjust.push({
+          name: it.name,
+          qty: (Number(it.qty) || 1) * safeKitQty,
+          isCustom: isMaterialCustomForClient(it)
+        });
       });
     }
 
@@ -553,13 +569,12 @@ export default function App() {
       const hasContentItems =
         updContentItems.length > 0 || (Array.isArray(materialsList) && materialsList.length > 0);
       const alreadyIncluded = itemsToAdjust.some((it) => matchItemNames(it.name, updateObj.title));
-      const allSkippedAsCustom =
-        hasContentItems &&
-        itemsToAdjust.length === 0 &&
-        clientObj &&
-        isCompanyCustomPricingForClient(clientObj, companyId);
-      if (!allSkippedAsCustom && !alreadyIncluded) {
-        itemsToAdjust.push({ name: updateObj.title, qty: safeKitQty });
+      const allCustom =
+        hasContentItems
+          ? itemsToAdjust.length > 0 && itemsToAdjust.every((it) => it.isCustom)
+          : Boolean(clientObj && isCompanyCustomPricingForClient(clientObj, companyId));
+      if (!alreadyIncluded) {
+        itemsToAdjust.push({ name: updateObj.title, qty: safeKitQty, isCustom: allCustom });
       }
     }
 
@@ -570,17 +585,24 @@ export default function App() {
         if (!wItem.name || !wItem.name.trim()) return wItem;
         if (wItem.companyId && companyId && wItem.companyId !== companyId) return wItem;
 
-        let deltaTotal = 0;
+        let deltaStandard = 0;
+        let deltaCustom = 0;
         itemsToAdjust.forEach((adj) => {
           if (matchItemNames(adj.name, wItem.name)) {
-            deltaTotal += (Number(adj.qty) || 0) * direction;
+            const delta = (Number(adj.qty) || 0) * direction;
+            if (adj.isCustom) {
+              deltaCustom += delta;
+            } else {
+              deltaStandard += delta;
+            }
           }
         });
 
-        if (deltaTotal === 0) return wItem;
+        if (deltaStandard === 0 && deltaCustom === 0) return wItem;
         return {
           ...wItem,
-          quantity: Math.max(0, (Number(wItem.quantity) || 0) + deltaTotal),
+          quantity: Math.max(0, (Number(wItem.quantity) || 0) + deltaStandard),
+          customQuantity: Math.max(0, (Number(wItem.customQuantity) || 0) + deltaCustom),
           updatedAt: new Date().toISOString()
         };
       })
@@ -3394,16 +3416,12 @@ function RequirementsTotalsTab({ companies, updates, clients, deliveries, agents
       return { shouldShow: true, visibleItems, eligibleClients, expectedKits, delivKits, itemStats };
     }
 
-    // Standard mode: include unlinked items and linked items where client did NOT mark that support as Pers.
+    // Standard mode: exclude clients with Pers. active on this company so totals match standard warehouse
     const visibleItems = updItems;
     const standardClients = allCompClients.filter((c) => !isCompanyCustomPricingForClient(c, company.id));
     const eligibleClients = hasItems
-      ? allCompClients.filter((cl) =>
-          visibleItems.some(
-            (item) =>
-              isContentItemApplicableForClient(item, cl, company) &&
-              !isContentItemCustomForClient(item, cl, company)
-          )
+      ? standardClients.filter((cl) =>
+          visibleItems.some((item) => isContentItemApplicableForClient(item, cl, company))
         )
       : standardClients;
     const eligibleIdSet = new Set(eligibleClients.map((cl) => cl.id));
@@ -3416,15 +3434,14 @@ function RequirementsTotalsTab({ companies, updates, clients, deliveries, agents
         if (d.updateId !== upd.id || !d.delivered) return false;
         const cl = clientById.get(d.clientId);
         if (!cl) return true;
+        if (isCompanyCustomPricingForClient(cl, company.id)) return false;
         return eligibleIdSet.has(cl.id);
       })
       .reduce((sum, d) => sum + (Number(d.quantity) || 1), 0);
 
     const itemStats = visibleItems.map((item) => {
-      const applicableClients = allCompClients.filter(
-        (cl) =>
-          isContentItemApplicableForClient(item, cl, company) &&
-          !isContentItemCustomForClient(item, cl, company)
+      const applicableClients = standardClients.filter((cl) =>
+        isContentItemApplicableForClient(item, cl, company)
       );
       const unitQty = Number(item.qty) || 1;
       const neededMatQty = applicableClients.reduce((sum, cl) => {
@@ -3437,7 +3454,7 @@ function RequirementsTotalsTab({ companies, updates, clients, deliveries, agents
         .filter((d) => {
           if (d.updateId !== upd.id || !d.delivered) return false;
           const cl = clientById.get(d.clientId);
-          return !cl || !isContentItemCustomForClient(item, cl, company);
+          return !cl || !isCompanyCustomPricingForClient(cl, company.id);
         })
         .reduce((sum, d) => {
           const foundMat = d.deliveredMaterials?.find((m) => m.id === item.id || m.name === item.name);
@@ -3446,7 +3463,7 @@ function RequirementsTotalsTab({ companies, updates, clients, deliveries, agents
       return {
         item,
         applicableCount: applicableClients.length,
-        totalPoolCount: allCompClients.length,
+        totalPoolCount: standardClients.length,
         neededMatQty,
         deliveredMatQty,
         missingMatQty: Math.max(0, neededMatQty - deliveredMatQty)
@@ -3612,14 +3629,16 @@ function RequirementsTotalsTab({ companies, updates, clients, deliveries, agents
       )}
 
       {displayedCompanies.map((company) => {
-        const allCompClients = clients.filter((c) => c.companyIds?.includes(company.id));
+        const allCompClients = (Array.isArray(clients) ? clients : []).filter(
+          (c) => Array.isArray(c?.companyIds) && c.companyIds.includes(company.id)
+        );
         const customCompClientsCount = allCompClients.filter((c) =>
           isCompanyCustomPricingForClient(c, company.id)
         ).length;
         const companyClients =
           fabbisognoMode === 'custom'
             ? allCompClients.filter((c) => isCompanyCustomPricingForClient(c, company.id))
-            : allCompClients;
+            : allCompClients.filter((c) => !isCompanyCustomPricingForClient(c, company.id));
         const totalExpected = companyClients.reduce(
           (sum, cl) => sum + Math.max(1, Number(cl.companyConfigs?.[company.id]?.quantity) || 1),
           0
@@ -3652,7 +3671,7 @@ function RequirementsTotalsTab({ companies, updates, clients, deliveries, agents
                 <div className="text-xs text-slate-300">
                   {fabbisognoMode === 'custom'
                     ? `${companyClients.length} clienti personalizzati`
-                    : `${companyClients.length} clienti${customCompClientsCount > 0 ? ` (${customCompClientsCount} con listini pers.)` : ''}`}
+                    : `${companyClients.length} clienti standard${customCompClientsCount > 0 ? ` (${customCompClientsCount} personalizzati esclusi)` : ''}`}
                 </div>
               </div>
               <div className="text-sm font-black bg-indigo-600/30 px-3 py-1.5 rounded-xl">
@@ -4054,6 +4073,7 @@ function WarehouseManagerTab({ companies, updates, warehouseItems, setWarehouseI
   const [companyId, setCompanyId] = useState('');
   const [materialName, setMaterialName] = useState('');
   const [quantity, setQuantity] = useState(10);
+  const [stockType, setStockType] = useState('standard'); // 'standard' | 'custom'
   const [notes, setNotes] = useState('');
   const [searchFilter, setSearchFilter] = useState('');
   const [onlyLowStock, setOnlyLowStock] = useState(false);
@@ -4074,6 +4094,7 @@ function WarehouseManagerTab({ companies, updates, warehouseItems, setWarehouseI
     if (!materialName.trim()) return;
     const cleanName = materialName.trim();
     const qtyToAdd = Math.max(0, parseInt(quantity, 10) || 0);
+    const isCustomStock = stockType === 'custom';
 
     const existingIndex = warehouseItems.findIndex(
       (w) =>
@@ -4083,10 +4104,16 @@ function WarehouseManagerTab({ companies, updates, warehouseItems, setWarehouseI
 
     if (existingIndex >= 0) {
       const updated = [...warehouseItems];
+      const prevItem = updated[existingIndex];
       updated[existingIndex] = {
-        ...updated[existingIndex],
-        quantity: (Number(updated[existingIndex].quantity) || 0) + qtyToAdd,
-        notes: notes.trim() || updated[existingIndex].notes,
+        ...prevItem,
+        quantity: isCustomStock
+          ? Number(prevItem.quantity) || 0
+          : (Number(prevItem.quantity) || 0) + qtyToAdd,
+        customQuantity: isCustomStock
+          ? (Number(prevItem.customQuantity) || 0) + qtyToAdd
+          : Number(prevItem.customQuantity) || 0,
+        notes: notes.trim() || prevItem.notes,
         updatedAt: new Date().toISOString()
       };
       setWarehouseItems(updated);
@@ -4096,7 +4123,8 @@ function WarehouseManagerTab({ companies, updates, warehouseItems, setWarehouseI
           id: 'wh_' + Date.now(),
           companyId: companyId || '',
           name: cleanName,
-          quantity: qtyToAdd,
+          quantity: isCustomStock ? 0 : qtyToAdd,
+          customQuantity: isCustomStock ? qtyToAdd : 0,
           notes: notes.trim(),
           updatedAt: new Date().toISOString()
         },
@@ -4108,13 +4136,13 @@ function WarehouseManagerTab({ companies, updates, warehouseItems, setWarehouseI
     setNotes('');
   };
 
-  const handleAdjustQuantity = (id, delta) => {
+  const handleAdjustQuantity = (id, delta, field = 'quantity') => {
     setWarehouseItems((prev) =>
       prev.map((item) =>
         item.id === id
           ? {
               ...item,
-              quantity: Math.max(0, (Number(item.quantity) || 0) + delta),
+              [field]: Math.max(0, (Number(item[field]) || 0) + delta),
               updatedAt: new Date().toISOString()
             }
           : item
@@ -4159,7 +4187,33 @@ function WarehouseManagerTab({ companies, updates, warehouseItems, setWarehouseI
       )}
 
       <form onSubmit={handleAddStockItem} className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
-        <h3 className="font-bold text-slate-900 text-base">Carico Materiali a Magazzino</h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-bold text-slate-900 text-base">Carico Materiali a Magazzino</h3>
+          <div className="inline-flex bg-slate-100 p-1 rounded-xl border border-slate-200 text-xs">
+            <button
+              type="button"
+              onClick={() => setStockType('standard')}
+              className={`px-3 py-1 rounded-lg font-bold transition-all ${
+                stockType === 'standard'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              Giacenza Standard
+            </button>
+            <button
+              type="button"
+              onClick={() => setStockType('custom')}
+              className={`px-3 py-1 rounded-lg font-bold transition-all ${
+                stockType === 'custom'
+                  ? 'bg-purple-600 text-white shadow-sm'
+                  : 'text-slate-600 hover:text-purple-700'
+              }`}
+            >
+              Giacenza Personalizzati (Pers.)
+            </button>
+          </div>
+        </div>
         <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
           <select
             value={companyId}
@@ -4224,7 +4278,8 @@ function WarehouseManagerTab({ companies, updates, warehouseItems, setWarehouseI
             <tr>
               <th className="p-3">Materiale</th>
               <th className="p-3">Azienda</th>
-              <th className="p-3 text-center">Giacenza</th>
+              <th className="p-3 text-center">Giacenza Standard</th>
+              <th className="p-3 text-center text-purple-700">Giacenza Personalizzati</th>
               <th className="p-3">Stato</th>
               <th className="p-3 text-right">Azioni</th>
             </tr>
@@ -4233,6 +4288,7 @@ function WarehouseManagerTab({ companies, updates, warehouseItems, setWarehouseI
             {filteredItems.map((item) => {
               const comp = companies.find((c) => c.id === item.companyId);
               const qty = Number(item.quantity) || 0;
+              const customQty = Number(item.customQuantity) || 0;
               const isLow = qty < 5;
               return (
                 <tr key={item.id} className={isLow ? 'bg-rose-50/80' : ''}>
@@ -4242,7 +4298,7 @@ function WarehouseManagerTab({ companies, updates, warehouseItems, setWarehouseI
                     <div className="inline-flex items-center space-x-2">
                       <button
                         type="button"
-                        onClick={() => handleAdjustQuantity(item.id, -1)}
+                        onClick={() => handleAdjustQuantity(item.id, -1, 'quantity')}
                         className="w-7 h-7 bg-white border border-slate-200 rounded font-bold"
                       >
                         -
@@ -4250,8 +4306,27 @@ function WarehouseManagerTab({ companies, updates, warehouseItems, setWarehouseI
                       <span className="font-black w-8">{qty}</span>
                       <button
                         type="button"
-                        onClick={() => handleAdjustQuantity(item.id, +1)}
+                        onClick={() => handleAdjustQuantity(item.id, +1, 'quantity')}
                         className="w-7 h-7 bg-white border border-slate-200 rounded font-bold"
+                      >
+                        +
+                      </button>
+                    </div>
+                  </td>
+                  <td className="p-3 text-center">
+                    <div className="inline-flex items-center space-x-2">
+                      <button
+                        type="button"
+                        onClick={() => handleAdjustQuantity(item.id, -1, 'customQuantity')}
+                        className="w-7 h-7 bg-purple-50 border border-purple-200 text-purple-800 rounded font-bold"
+                      >
+                        -
+                      </button>
+                      <span className="font-black w-8 text-purple-800">{customQty}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleAdjustQuantity(item.id, +1, 'customQuantity')}
+                        className="w-7 h-7 bg-purple-50 border border-purple-200 text-purple-800 rounded font-bold"
                       >
                         +
                       </button>
@@ -4699,16 +4774,6 @@ function AlertsTab({
 }
 
 function ClientsManagerTab({ agents, companies, updates, clients, setClients, setDeliveries }) {
-  const DEFAULT_EQUIPMENT = ['Catalogo', 'Mazzetta Laccati', 'Vetri'];
-
-  const getCompanySupports = (comp) => {
-    if (!comp) return DEFAULT_EQUIPMENT;
-    if (Array.isArray(comp.standardEquipment) && comp.standardEquipment.length > 0) {
-      return comp.standardEquipment;
-    }
-    return DEFAULT_EQUIPMENT;
-  };
-
   const getSupportCategories = (comp, supportName) => {
     const cats = comp?.equipmentCatalogs?.[supportName]?.categories;
     return Array.isArray(cats) ? cats : [];
