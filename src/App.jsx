@@ -170,6 +170,35 @@ function getClientFinishQty(compCfg, supportName, supportQty, finId) {
   return sQty;
 }
 
+function isCompanyCustomPricingForClient(clientObj, companyId) {
+  if (!clientObj || !companyId) return false;
+  const cfg = clientObj.companyConfigs?.[companyId];
+  if (cfg && (cfg.customPricing !== undefined || cfg.custom_pricing !== undefined)) {
+    return Boolean(cfg.customPricing || cfg.custom_pricing);
+  }
+  if (clientObj.customPricingByCompany && clientObj.customPricingByCompany[companyId] !== undefined) {
+    return Boolean(clientObj.customPricingByCompany[companyId]);
+  }
+  return Boolean(
+    clientObj.customPricing ||
+      clientObj.custom_pricing ||
+      clientObj.listini_personalizzati
+  );
+}
+
+function hasAnyCustomPricing(clientObj) {
+  if (!clientObj) return false;
+  const compIds = Array.isArray(clientObj.companyIds) ? clientObj.companyIds : [];
+  if (compIds.some((cId) => isCompanyCustomPricingForClient(clientObj, cId))) {
+    return true;
+  }
+  return Boolean(
+    clientObj.customPricing ||
+      clientObj.custom_pricing ||
+      clientObj.listini_personalizzati
+  );
+}
+
 const CLIENT_IMPORTANCE_TAGS = [
   {
     id: 'vip',
@@ -177,27 +206,6 @@ const CLIENT_IMPORTANCE_TAGS = [
     filterLabel: '⭐ VIP',
     badgeClass: 'bg-amber-50 text-amber-800 border-amber-300',
     activeClass: 'bg-amber-500 text-white border-amber-600'
-  },
-  {
-    id: 'prioritario',
-    label: '🔥 Prioritario',
-    filterLabel: '🔥 Prioritari',
-    badgeClass: 'bg-rose-50 text-rose-800 border-rose-300',
-    activeClass: 'bg-rose-600 text-white border-rose-700'
-  },
-  {
-    id: 'showroom_top',
-    label: '🏢 Showroom Top',
-    filterLabel: '🏢 Showroom Top',
-    badgeClass: 'bg-indigo-50 text-indigo-800 border-indigo-300',
-    activeClass: 'bg-indigo-600 text-white border-indigo-700'
-  },
-  {
-    id: 'da_seguire',
-    label: '⚠️ Da seguire',
-    filterLabel: '⚠️ Da seguire',
-    badgeClass: 'bg-yellow-50 text-yellow-800 border-yellow-300',
-    activeClass: 'bg-amber-600 text-white border-amber-700'
   }
 ];
 
@@ -533,13 +541,19 @@ export default function App() {
     if (existingIndex >= 0) {
       const existingRec = deliveries[existingIndex];
       const compId = existingRec.companyId || (updateObj ? updateObj.companyId : activeCompanyId);
-      applyDeliveryToWarehouse(compId, updateObj, existingRec.deliveredMaterials, existingRec.quantity, +1);
+      const skipWarehouse = isCompanyCustomPricingForClient(clientObj, compId);
+      const prevSkipped =
+        existingRec.skipWarehouse !== undefined ? Boolean(existingRec.skipWarehouse) : skipWarehouse;
+      if (!prevSkipped) {
+        applyDeliveryToWarehouse(compId, updateObj, existingRec.deliveredMaterials, existingRec.quantity, +1);
+      }
       const updated = [...deliveries];
       updated.splice(existingIndex, 1);
       updateDeliveriesCloud(updated);
     } else {
       const qty = Math.max(1, Number(defaultTargetQty) || 1);
       const compId = updateObj ? updateObj.companyId : activeCompanyId;
+      const skipWarehouse = isCompanyCustomPricingForClient(clientObj, compId);
       const mats = buildDefaultDeliveredMaterials(updateObj, qty, null, clientObj);
       const newRecord = {
         id: 'del_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
@@ -553,9 +567,12 @@ export default function App() {
         deliveredMaterials: mats,
         notes: '',
         alert: false,
-        alertResolved: false
+        alertResolved: false,
+        skipWarehouse
       };
-      applyDeliveryToWarehouse(compId, updateObj, mats, qty, -1);
+      if (!skipWarehouse) {
+        applyDeliveryToWarehouse(compId, updateObj, mats, qty, -1);
+      }
       updateDeliveriesCloud((prev) => [...prev, newRecord]);
     }
   };
@@ -579,6 +596,7 @@ export default function App() {
 
     const clientObj = clients.find((c) => c.id === clientId);
     const compId = updateObj ? updateObj.companyId : activeCompanyId;
+    const skipWarehouse = isCompanyCustomPricingForClient(clientObj, compId);
     const expectedQty = clientObj?.companyConfigs?.[compId]?.quantity
       ? Math.max(1, Number(clientObj.companyConfigs[compId].quantity))
       : 1;
@@ -607,8 +625,14 @@ export default function App() {
     if (existingIndex >= 0) {
       const updated = [...deliveries];
       const prevRec = updated[existingIndex];
-      applyDeliveryToWarehouse(compId, updateObj, prevRec.deliveredMaterials, prevRec.quantity, +1);
-      applyDeliveryToWarehouse(compId, updateObj, finalMaterials, safeQty, -1);
+      const prevSkipped =
+        prevRec.skipWarehouse !== undefined ? Boolean(prevRec.skipWarehouse) : skipWarehouse;
+      if (!prevSkipped) {
+        applyDeliveryToWarehouse(compId, updateObj, prevRec.deliveredMaterials, prevRec.quantity, +1);
+      }
+      if (!skipWarehouse) {
+        applyDeliveryToWarehouse(compId, updateObj, finalMaterials, safeQty, -1);
+      }
 
       updated[existingIndex] = {
         ...prevRec,
@@ -620,7 +644,8 @@ export default function App() {
         notes: autoNote,
         alert: effectiveAlert,
         alertResolved: effectiveAlert ? false : prevRec.alertResolved,
-        deliveredAt: dateIso
+        deliveredAt: dateIso,
+        skipWarehouse
       };
       updateDeliveriesCloud(updated);
     } else {
@@ -638,9 +663,12 @@ export default function App() {
         deliveredMaterials: finalMaterials,
         notes: autoNote,
         alert: effectiveAlert,
-        alertResolved: false
+        alertResolved: false,
+        skipWarehouse
       };
-      applyDeliveryToWarehouse(compId, updateObj, finalMaterials, safeQty, -1);
+      if (!skipWarehouse) {
+        applyDeliveryToWarehouse(compId, updateObj, finalMaterials, safeQty, -1);
+      }
       updateDeliveriesCloud((prev) => [...prev, newRecord]);
     }
   };
@@ -771,8 +799,14 @@ export default function App() {
             missingReports={missingReports}
             setMissingReports={updateMissingReportsCloud}
             onRestoreWarehouseFromDelivery={(del) => {
+              const clObj = clients.find((c) => c.id === del.clientId);
               const updObj = updates.find((u) => u.id === del.updateId);
               const cId = del.companyId || (updObj ? updObj.companyId : '');
+              const wasSkipped =
+                del.skipWarehouse !== undefined
+                  ? Boolean(del.skipWarehouse)
+                  : isCompanyCustomPricingForClient(clObj, cId);
+              if (wasSkipped) return;
               applyDeliveryToWarehouse(cId, updObj, del.deliveredMaterials, del.quantity, +1);
             }}
           />
@@ -920,6 +954,7 @@ function AgentView({
   const [clientsTabSearch, setClientsTabSearch] = useState('');
   const [clientsTabCompanyFilter, setClientsTabCompanyFilter] = useState('');
   const [clientsTabTagFilter, setClientsTabTagFilter] = useState('');
+  const [clientsTabCustomPricingFilter, setClientsTabCustomPricingFilter] = useState(false);
   const [selectedInventoryClientId, setSelectedInventoryClientId] = useState(null);
   const [expandedClientCats, setExpandedClientCats] = useState({});
   const [selectedMissingMap, setSelectedMissingMap] = useState({});
@@ -950,9 +985,17 @@ function AgentView({
       const matchesTag =
         !clientsTabTagFilter ||
         (Array.isArray(c.tags) && c.tags.includes(clientsTabTagFilter));
-      return matchesQuery && matchesCompany && matchesTag;
+      const matchesCustomPricing =
+        !clientsTabCustomPricingFilter || hasAnyCustomPricing(c);
+      return matchesQuery && matchesCompany && matchesTag && matchesCustomPricing;
     });
-  }, [allMyClients, clientsTabSearch, clientsTabCompanyFilter, clientsTabTagFilter]);
+  }, [
+    allMyClients,
+    clientsTabSearch,
+    clientsTabCompanyFilter,
+    clientsTabTagFilter,
+    clientsTabCustomPricingFilter
+  ]);
 
   const toggleMissingItem = (key, payload) => {
     setSelectedMissingMap((prev) => {
@@ -1665,9 +1708,12 @@ const agentClients = useMemo(() => {
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setClientsTabTagFilter('')}
+                  onClick={() => {
+                    setClientsTabTagFilter('');
+                    setClientsTabCustomPricingFilter(false);
+                  }}
                   className={`text-[11px] font-bold px-2.5 py-1 rounded-full border transition-colors ${
-                    !clientsTabTagFilter
+                    !clientsTabTagFilter && !clientsTabCustomPricingFilter
                       ? 'bg-slate-900 text-white border-slate-900'
                       : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
                   }`}
@@ -1694,6 +1740,22 @@ const agentClients = useMemo(() => {
                     </button>
                   );
                 })}
+                {(() => {
+                  const customCount = allMyClients.filter((c) => hasAnyCustomPricing(c)).length;
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => setClientsTabCustomPricingFilter((prev) => !prev)}
+                      className={`text-[11px] font-bold px-2.5 py-1 rounded-full border transition-colors ${
+                        clientsTabCustomPricingFilter
+                          ? 'bg-purple-600 text-white border-purple-700'
+                          : 'bg-white text-purple-700 border-purple-200 hover:bg-purple-50'
+                      }`}
+                    >
+                      Personalizzati ({customCount})
+                    </button>
+                  );
+                })()}
               </div>
 
               {filteredMyClients.length === 0 ? (
@@ -1756,18 +1818,17 @@ const agentClients = useMemo(() => {
                               const compObj = companies.find((co) => co.id === cId);
                               if (!compObj) return null;
                               const cfg = cl.companyConfigs?.[cId] || {};
-                              const custom = cfg.customMaterials || cfg.fixedSupports;
-                              let badgeTxt = `${compObj.name}: ${cfg.quantity || 1} kit`;
-                              if (custom && typeof custom === 'object') {
-                                const activeCnt = Object.values(custom).filter((q) => Number(q) > 0).length;
-                                badgeTxt = `${compObj.name}: ${activeCnt} ${
-                                  activeCnt === 1 ? 'supporto' : 'supporti'
-                                }`;
-                              }
+                              const isCustom = isCompanyCustomPricingForClient(cl, cId);
+                              const baseQty = cfg.quantity ? Math.max(1, Number(cfg.quantity) || 1) : 1;
+                              const badgeTxt = `${compObj.name}: ${baseQty} kit${isCustom ? ' · Pers.' : ''}`;
                               return (
                                 <span
                                   key={cId}
-                                  className="text-[10px] bg-slate-100 text-slate-700 font-semibold px-2 py-0.5 rounded border border-slate-200"
+                                  className={`text-[10px] font-semibold px-2 py-0.5 rounded border ${
+                                    isCustom
+                                      ? 'bg-purple-50 text-purple-800 border-purple-200'
+                                      : 'bg-slate-100 text-slate-700 border-slate-200'
+                                  }`}
                                 >
                                   {badgeTxt}
                                 </span>
@@ -1889,12 +1950,17 @@ const agentClients = useMemo(() => {
                     key={compId}
                     className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden"
                   >
-                    <div className="px-4 py-3 bg-slate-900 text-white flex items-center justify-between">
+                    <div className="px-4 py-3 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <span className="font-bold text-sm">{comp.name}</span>
                         {comp.code && (
                           <span className="text-[10px] bg-white/15 text-white px-1.5 py-0.5 rounded font-semibold uppercase">
                             {comp.code}
+                          </span>
+                        )}
+                        {isCompanyCustomPricingForClient(selectedClient, compId) && (
+                          <span className="text-[10px] bg-purple-500/80 text-white px-2 py-0.5 rounded-full font-bold">
+                            Pers. (no magazzino)
                           </span>
                         )}
                       </div>
@@ -2692,6 +2758,14 @@ function ClientDeliveryRow({
                     </span>
                   );
                 })}
+              {isCompanyCustomPricingForClient(client, currentUpdate?.companyId) && (
+                <span
+                  className="text-[10px] font-bold px-1.5 py-0.5 rounded-full border whitespace-nowrap bg-purple-50 text-purple-800 border-purple-300"
+                  title="Listini Personalizzati (no scarico magazzino)"
+                >
+                  Pers.
+                </span>
+              )}
               <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-100">
                 Spettanti: {defaultTargetQty}
               </span>
@@ -3125,6 +3199,20 @@ function DashboardTab({ agents, updates, clients, deliveries, warehouseItems = [
 function RequirementsTotalsTab({ companies, updates, clients, deliveries }) {
   const [selectedCompanyFilter, setSelectedCompanyFilter] = useState('');
   const [selectedYearFolder, setSelectedYearFolder] = useState('all');
+  const [fabbisognoMode, setFabbisognoMode] = useState('standard');
+
+  const clientById = useMemo(() => new Map(clients.map((c) => [c.id, c])), [clients]);
+
+  const isClientInMode = (cl, compId, mode = fabbisognoMode) =>
+    mode === 'custom'
+      ? isCompanyCustomPricingForClient(cl, compId)
+      : !isCompanyCustomPricingForClient(cl, compId);
+
+  const isDeliveryInMode = (d, compId, mode = fabbisognoMode) => {
+    const cl = clientById.get(d.clientId);
+    if (!cl) return mode === 'standard';
+    return isClientInMode(cl, compId, mode);
+  };
 
   const availableYears = useMemo(() => {
     const s = new Set();
@@ -3137,11 +3225,31 @@ function RequirementsTotalsTab({ companies, updates, clients, deliveries }) {
     [companies, selectedCompanyFilter]
   );
 
+  const customPairsCount = useMemo(
+    () =>
+      visibleCompanies.reduce(
+        (sum, comp) =>
+          sum + clients.filter((c) => c.companyIds?.includes(comp.id) && isCompanyCustomPricingForClient(c, comp.id)).length,
+        0
+      ),
+    [visibleCompanies, clients]
+  );
+
+  const displayedCompanies = useMemo(() => {
+    if (fabbisognoMode === 'custom') {
+      return visibleCompanies.filter((comp) =>
+        clients.some((c) => c.companyIds?.includes(comp.id) && isCompanyCustomPricingForClient(c, comp.id))
+      );
+    }
+    return visibleCompanies;
+  }, [visibleCompanies, clients, fabbisognoMode]);
+
   const handleExport = () => {
-    const headers = ['Anno', 'Azienda', 'Catalogo', 'Clienti', 'Necessari', 'Consegnati', 'Mancanti'];
+    const modeLabel = fabbisognoMode === 'custom' ? 'Personalizzati' : 'Standard';
+    const headers = ['Tipologia', 'Anno', 'Azienda', 'Catalogo', 'Clienti', 'Necessari', 'Consegnati', 'Mancanti'];
     const rows = [];
-    visibleCompanies.forEach((comp) => {
-      const compClients = clients.filter((c) => c.companyIds?.includes(comp.id));
+    displayedCompanies.forEach((comp) => {
+      const compClients = clients.filter((c) => c.companyIds?.includes(comp.id) && isClientInMode(c, comp.id));
       const expectedKits = compClients.reduce(
         (sum, cl) => sum + Math.max(1, Number(cl.companyConfigs?.[comp.id]?.quantity) || 1),
         0
@@ -3154,9 +3262,10 @@ function RequirementsTotalsTab({ companies, updates, clients, deliveries }) {
         )
         .forEach((upd) => {
           const delivKits = deliveries
-            .filter((d) => d.updateId === upd.id && d.delivered)
+            .filter((d) => d.updateId === upd.id && d.delivered && isDeliveryInMode(d, comp.id))
             .reduce((sum, d) => sum + (Number(d.quantity) || 1), 0);
           rows.push([
+            modeLabel,
             upd.year || new Date().getFullYear(),
             comp.name,
             upd.title,
@@ -3167,51 +3276,107 @@ function RequirementsTotalsTab({ companies, updates, clients, deliveries }) {
           ]);
         });
     });
-    exportToExcelCSV('Fabbisogno_Aggiornamenti', headers, rows);
+    exportToExcelCSV(
+      fabbisognoMode === 'custom' ? 'Fabbisogno_Aggiornamenti_Personalizzati' : 'Fabbisogno_Aggiornamenti_Standard',
+      headers,
+      rows
+    );
   };
 
   return (
     <div className="space-y-6">
-      <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm flex flex-wrap items-center justify-between gap-3">
-        <h3 className="font-bold text-slate-900 text-base">Fabbisogno Totale per Azienda</h3>
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            value={selectedYearFolder}
-            onChange={(e) => setSelectedYearFolder(e.target.value)}
-            className="text-xs p-2 border border-slate-200 rounded-xl bg-slate-50 font-semibold"
-          >
-            <option value="all">Tutti gli Anni</option>
-            {availableYears.map((yr) => (
-              <option key={yr} value={yr}>
-                Anno {yr}
-              </option>
-            ))}
-          </select>
-          <select
-            value={selectedCompanyFilter}
-            onChange={(e) => setSelectedCompanyFilter(e.target.value)}
-            className="text-xs p-2 border border-slate-200 rounded-xl bg-slate-50 font-semibold"
-          >
-            <option value="">Tutte le Aziende</option>
-            {companies.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            onClick={handleExport}
-            className="px-3.5 py-2 bg-emerald-600 text-white text-xs font-bold rounded-xl flex items-center space-x-1.5"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Esporta Excel</span>
-          </button>
+      <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="font-bold text-slate-900 text-base mr-2">Fabbisogno Totale per Azienda</h3>
+            <div className="inline-flex bg-slate-100 p-1 rounded-xl border border-slate-200">
+              <button
+                type="button"
+                onClick={() => setFabbisognoMode('standard')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                  fabbisognoMode === 'standard'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                Fabbisogno Standard
+              </button>
+              <button
+                type="button"
+                onClick={() => setFabbisognoMode('custom')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+                  fabbisognoMode === 'custom'
+                    ? 'bg-purple-600 text-white shadow-sm'
+                    : 'text-slate-600 hover:text-purple-700'
+                }`}
+              >
+                <span>Fabbisogno Personalizzati</span>
+                <span
+                  className={`px-1.5 py-0.5 rounded-full text-[10px] font-black ${
+                    fabbisognoMode === 'custom' ? 'bg-purple-500 text-white' : 'bg-purple-100 text-purple-700'
+                  }`}
+                >
+                  {customPairsCount}
+                </span>
+              </button>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={selectedYearFolder}
+              onChange={(e) => setSelectedYearFolder(e.target.value)}
+              className="text-xs p-2 border border-slate-200 rounded-xl bg-slate-50 font-semibold"
+            >
+              <option value="all">Tutti gli Anni</option>
+              {availableYears.map((yr) => (
+                <option key={yr} value={yr}>
+                  Anno {yr}
+                </option>
+              ))}
+            </select>
+            <select
+              value={selectedCompanyFilter}
+              onChange={(e) => setSelectedCompanyFilter(e.target.value)}
+              className="text-xs p-2 border border-slate-200 rounded-xl bg-slate-50 font-semibold"
+            >
+              <option value="">Tutte le Aziende</option>
+              {companies.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={handleExport}
+              className="px-3.5 py-2 bg-emerald-600 text-white text-xs font-bold rounded-xl flex items-center space-x-1.5"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Esporta Excel ({fabbisognoMode === 'custom' ? 'Personalizzati' : 'Standard'})</span>
+            </button>
+          </div>
         </div>
+        {fabbisognoMode === 'custom' ? (
+          <div className="text-xs text-purple-800 bg-purple-50 border border-purple-200 rounded-xl px-3 py-2 font-medium">
+            Stai visualizzando esclusivamente le coppie cliente-azienda con <strong>Listini Personalizzati</strong> attivi (escluse dal Fabbisogno Standard e dallo scarico Magazzino).
+          </div>
+        ) : (
+          <div className="text-xs text-slate-500">
+            Esclude per ciascuna azienda i clienti con flag <strong>Listini Personalizzati</strong> attivo su quell&apos;azienda.
+          </div>
+        )}
       </div>
 
-      {visibleCompanies.map((company) => {
-        const companyClients = clients.filter((c) => c.companyIds?.includes(company.id));
+      {fabbisognoMode === 'custom' && displayedCompanies.length === 0 && (
+        <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-500">
+          Nessun cliente con flag <strong>Listini Personalizzati</strong> attivo per i filtri selezionati.
+        </div>
+      )}
+
+      {displayedCompanies.map((company) => {
+        const companyClients = clients.filter(
+          (c) => c.companyIds?.includes(company.id) && isClientInMode(c, company.id)
+        );
         const totalExpected = companyClients.reduce(
           (sum, cl) => sum + Math.max(1, Number(cl.companyConfigs?.[company.id]?.quantity) || 1),
           0
@@ -3223,10 +3388,23 @@ function RequirementsTotalsTab({ companies, updates, clients, deliveries }) {
         );
         return (
           <div key={company.id} className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-            <div className="bg-slate-900 text-white p-4 flex justify-between items-center">
+            <div
+              className={`${
+                fabbisognoMode === 'custom' ? 'bg-purple-950' : 'bg-slate-900'
+              } text-white p-4 flex justify-between items-center`}
+            >
               <div>
-                <div className="font-bold text-base">{company.name}</div>
-                <div className="text-xs text-slate-400">{companyClients.length} clienti</div>
+                <div className="font-bold text-base flex items-center gap-2">
+                  <span>{company.name}</span>
+                  {fabbisognoMode === 'custom' && (
+                    <span className="text-[10px] font-bold bg-purple-500/30 border border-purple-400/40 text-purple-100 px-2 py-0.5 rounded-full">
+                      Personalizzati
+                    </span>
+                  )}
+                </div>
+                <div className="text-xs text-slate-300">
+                  {companyClients.length} clienti {fabbisognoMode === 'custom' ? 'personalizzati' : 'standard'}
+                </div>
               </div>
               <div className="text-sm font-black bg-indigo-600/30 px-3 py-1.5 rounded-xl">
                 {totalExpected} Kit Totali
@@ -3246,7 +3424,7 @@ function RequirementsTotalsTab({ companies, updates, clients, deliveries }) {
                   0
                 );
                 const delivKits = deliveries
-                  .filter((d) => d.updateId === upd.id && d.delivered)
+                  .filter((d) => d.updateId === upd.id && d.delivered && isDeliveryInMode(d, company.id))
                   .reduce((sum, d) => sum + (Number(d.quantity) || 1), 0);
 
                 return (
@@ -3289,7 +3467,7 @@ function RequirementsTotalsTab({ companies, updates, clients, deliveries }) {
                               return sum + (customVal !== undefined ? Number(customVal) : unitQty * baseQty);
                             }, 0);
                             const deliveredMatQty = deliveries
-                              .filter((d) => d.updateId === upd.id && d.delivered)
+                              .filter((d) => d.updateId === upd.id && d.delivered && isDeliveryInMode(d, company.id))
                               .reduce((sum, d) => {
                                 const foundMat = d.deliveredMaterials?.find(
                                   (m) => m.id === item.id || m.name === item.name
@@ -4308,6 +4486,7 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
   const [agentFilter, setAgentFilter] = useState('');
   const [companyFilter, setCompanyFilter] = useState('');
   const [tagFilter, setTagFilter] = useState('');
+  const [customPricingFilter, setCustomPricingFilter] = useState(false);
 
   const fieldAgents = agents.filter((a) => a.role === 'agent');
 
@@ -4344,6 +4523,7 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
       finalizedConfigs[cId] = {
         enabled: true,
         quantity: maxQty,
+        customPricing: Boolean(cfg.customPricing),
         customMaterials: custom,
         fixedSupports: custom,
         supportDetails: cfg.supportDetails && typeof cfg.supportDetails === 'object' ? cfg.supportDetails : {}
@@ -4391,6 +4571,7 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
               province: editProvince.trim().toUpperCase(),
               agentId: editAgentId,
               tags: editTags,
+              customPricing: false,
               companyIds: activeCompanyIds,
               companyConfigs: finalizedConfigs
             }
@@ -4426,6 +4607,7 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
       restored[id] = {
         enabled: true,
         quantity: maxQty,
+        customPricing: isCompanyCustomPricingForClient(cl, id),
         customMaterials: custom,
         fixedSupports: custom,
         supportDetails: existingCfg?.supportDetails ? { ...existingCfg.supportDetails } : {}
@@ -4663,6 +4845,7 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
                         [comp.id]: {
                           enabled: true,
                           quantity: 1,
+                          customPricing: Boolean(cfg.customPricing),
                           customMaterials: cfg.customMaterials || initialCustom,
                           fixedSupports: cfg.fixedSupports || initialCustom,
                           supportDetails: cfg.supportDetails || {}
@@ -4718,7 +4901,41 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
             </div>
 
             {cfg.enabled && (
-              <div className="space-y-2 pt-1 border-t border-indigo-100">
+              <div className="space-y-2 pt-1.5 border-t border-indigo-100">
+                {/* Toggle per singola azienda: Listini Personalizzati (no scarico magazzino) */}
+                <label
+                  className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer transition-colors ${
+                    cfg.customPricing
+                      ? 'bg-purple-600 text-white border-purple-700'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-purple-50'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(cfg.customPricing)}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setter((prevConfigs) => ({
+                          ...prevConfigs,
+                          [comp.id]: {
+                            ...(prevConfigs[comp.id] || cfg),
+                            enabled: true,
+                            customPricing: checked
+                          }
+                        }));
+                      }}
+                      className="rounded text-purple-600 focus:ring-purple-500"
+                    />
+                    <span className="truncate">Listini Personalizzati (no scarico magazzino)</span>
+                  </div>
+                  {cfg.customPricing && (
+                    <span className="text-[9px] bg-white/20 px-1.5 py-0.5 rounded uppercase flex-shrink-0">
+                      Attivo
+                    </span>
+                  )}
+                </label>
+
                 <div className="flex items-center justify-between text-[11px]">
                   <span className="font-bold text-slate-700">
                     Supporti fissi in showroom del cliente:
@@ -4949,13 +5166,15 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
       const matchTag =
         !tagFilter ||
         (Array.isArray(c.tags) && c.tags.includes(tagFilter));
+      const matchCustomPricing =
+        !customPricingFilter || hasAnyCustomPricing(c);
 
-      return matchName && matchProvince && matchAgent && matchCompany && matchTag;
+      return matchName && matchProvince && matchAgent && matchCompany && matchTag && matchCustomPricing;
     })
     .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'it', { sensitivity: 'base' }));
 
   const hasActiveFilters = Boolean(
-    searchFilter.trim() || provinceFilter || agentFilter || companyFilter || tagFilter
+    searchFilter.trim() || provinceFilter || agentFilter || companyFilter || tagFilter || customPricingFilter
   );
 
   const resetFilters = () => {
@@ -4964,6 +5183,7 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
     setAgentFilter('');
     setCompanyFilter('');
     setTagFilter('');
+    setCustomPricingFilter(false);
   };
 
   return (
@@ -5248,9 +5468,12 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
           <div className="flex flex-wrap items-center gap-1.5 pt-1">
             <button
               type="button"
-              onClick={() => setTagFilter('')}
+              onClick={() => {
+                setTagFilter('');
+                setCustomPricingFilter(false);
+              }}
               className={`text-[11px] font-bold px-2.5 py-1 rounded-full border transition-colors ${
-                !tagFilter
+                !tagFilter && !customPricingFilter
                   ? 'bg-slate-900 text-white border-slate-900'
                   : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
               }`}
@@ -5277,6 +5500,22 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
                 </button>
               );
             })}
+            {(() => {
+              const customCount = clients.filter((c) => hasAnyCustomPricing(c)).length;
+              return (
+                <button
+                  type="button"
+                  onClick={() => setCustomPricingFilter((prev) => !prev)}
+                  className={`text-[11px] font-bold px-2.5 py-1 rounded-full border transition-colors ${
+                    customPricingFilter
+                      ? 'bg-purple-600 text-white border-purple-700'
+                      : 'bg-white text-purple-700 border-purple-200 hover:bg-purple-50'
+                  }`}
+                >
+                  Personalizzati ({customCount})
+                </button>
+              );
+            })()}
           </div>
         </div>
 
@@ -5332,9 +5571,13 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
                           const cfg = c.companyConfigs?.[id] || {};
                           const custom = cfg.customMaterials || cfg.fixedSupports;
                           const baseQty = cfg.quantity ? Math.max(1, Number(cfg.quantity) || 1) : 1;
+                          const isCustom = isCompanyCustomPricingForClient(c, id);
+                          const customSuffix = isCustom ? ' · Pers.' : '';
 
-                          let compactLabel = `${comp.name}: ${baseQty} kit`;
-                          let tooltipText = `${compactLabel} — Clicca per vedere l'esploso completo`;
+                          let compactLabel = `${comp.name}: ${baseQty} kit${customSuffix}`;
+                          let tooltipText = `${comp.name}: ${baseQty} kit${
+                            isCustom ? ' (Listini Personalizzati - no scarico magazzino)' : ''
+                          } — Clicca per vedere l'esploso completo`;
                           let isZero = false;
 
                           if (custom && typeof custom === 'object') {
@@ -5342,10 +5585,14 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
                             if (activeEntries.length > 0) {
                               tooltipText = `${comp.name}: ${activeEntries
                                 .map(([sName, q]) => `${q}x ${sName}`)
-                                .join(', ')} — Clicca per vedere l'esploso completo`;
+                                .join(', ')}${
+                                isCustom ? ' [Listini Personalizzati - no scarico magazzino]' : ''
+                              } — Clicca per vedere l'esploso completo`;
                             } else {
-                              compactLabel = `${comp.name}: 0 kit`;
-                              tooltipText = `${comp.name}: Nessun supporto attivo — Clicca per vedere l'esploso completo`;
+                              compactLabel = `${comp.name}: 0 kit${customSuffix}`;
+                              tooltipText = `${comp.name}: Nessun supporto attivo${
+                                isCustom ? ' [Listini Personalizzati]' : ''
+                              } — Clicca per vedere l'esploso completo`;
                               isZero = true;
                             }
                           }
@@ -5358,6 +5605,8 @@ function ClientsManagerTab({ agents, companies, updates, clients, setClients, se
                               className={`px-2 py-0.5 rounded text-[10px] font-bold border whitespace-nowrap cursor-pointer transition-colors ${
                                 isZero
                                   ? 'bg-slate-100 text-slate-500 border-slate-200 hover:bg-slate-200'
+                                  : isCustom
+                                  ? 'bg-purple-50 text-purple-800 border-purple-200 hover:bg-purple-100 hover:border-purple-300'
                                   : 'bg-indigo-50 text-indigo-700 border-indigo-100 hover:bg-indigo-100 hover:border-indigo-300'
                               }`}
                               title={tooltipText}
