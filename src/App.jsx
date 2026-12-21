@@ -76,17 +76,29 @@ function formatDisplayDate(isoStr) {
   });
 }
 
+function normalizeWarehouseName(raw) {
+  let s = String(raw || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!s) return '';
+  s = s.replace(/^\d+\s*x\s+/i, '');
+  let prev = '';
+  while (s !== prev) {
+    prev = s;
+    s = s
+      .replace(/^(?:supporto\s+completo\s*:\s*|campioni\s*:\s*|finitura\s*:\s*|categoria\s*:\s*|mazzetta\s+(?:di\s+)?)/i, '')
+      .trim();
+  }
+  return s.replace(/\s+/g, ' ');
+}
+
 function matchItemNames(rawA, rawB) {
-  const clean = (s) => (s || '').trim().toLowerCase().replace(/\s+/g, ' ');
-  const a = clean(rawA);
-  const b = clean(rawB);
+  const a = normalizeWarehouseName(rawA);
+  const b = normalizeWarehouseName(rawB);
   if (!a || !b) return false;
   if (a === b) return true;
   const stem = (s) => s.replace(/(i|e|o|a)$/, '');
   const sa = stem(a);
   const sb = stem(b);
   if (sa.length >= 4 && sa === sb) return true;
-  if (a.length >= 5 && b.length >= 5 && (a.includes(b) || b.includes(a))) return true;
   return false;
 }
 
@@ -442,6 +454,64 @@ export default function App() {
     }
     const nowIso = new Date().toISOString();
     const indexSet = new Set(deliveredIndices);
+    const targetReport = missingReports.find((r) => r.id === reportId);
+
+    if (targetReport) {
+      const clientObj = clients.find((c) => c.id === targetReport.clientId) || null;
+      const items = Array.isArray(targetReport.items) ? targetReport.items : [];
+      const newlyDeliveredAdjustments = [];
+
+      items.forEach((it, idx) => {
+        if (!indexSet.has(idx) || it.delivered) return;
+        const compId = it.companyId || targetReport.companyId || '';
+        const targetName =
+          it.type === 'finish' || it.finishName
+            ? it.finishName
+            : it.type === 'category' || (it.categoryName && it.type !== 'support')
+            ? it.categoryName
+            : it.supportName || it.name || '';
+        if (!targetName) return;
+
+        const qty = Math.max(1, Number(it.missingQty) || 1);
+        const isCustom =
+          Boolean(clientObj && compId && it.supportName) &&
+          isSupportCustomForClient(clientObj, compId, it.supportName);
+
+        newlyDeliveredAdjustments.push({
+          companyId: compId,
+          name: targetName,
+          qty,
+          isCustom
+        });
+      });
+
+      if (newlyDeliveredAdjustments.length > 0) {
+        updateWarehouseCloud((prev) =>
+          prev.map((wItem) => {
+            if (!wItem.name || !wItem.name.trim()) return wItem;
+            let deltaStandard = 0;
+            let deltaCustom = 0;
+            newlyDeliveredAdjustments.forEach((adj) => {
+              if (wItem.companyId && adj.companyId && wItem.companyId !== adj.companyId) return;
+              if (matchItemNames(adj.name, wItem.name)) {
+                if (adj.isCustom) {
+                  deltaCustom -= adj.qty;
+                } else {
+                  deltaStandard -= adj.qty;
+                }
+              }
+            });
+            if (deltaStandard === 0 && deltaCustom === 0) return wItem;
+            return {
+              ...wItem,
+              quantity: Math.max(0, (Number(wItem.quantity) || 0) + deltaStandard),
+              customQuantity: Math.max(0, (Number(wItem.customQuantity) || 0) + deltaCustom),
+              updatedAt: nowIso
+            };
+          })
+        );
+      }
+    }
 
     updateMissingReportsCloud((prev) =>
       prev.map((rep) => {
