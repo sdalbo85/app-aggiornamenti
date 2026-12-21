@@ -3654,6 +3654,7 @@ function OfficeView({
           clients={clients}
           deliveries={deliveries}
           agents={agents}
+          warehouseItems={warehouseItems}
         />
       )}
       {activeTab === 'history' && (
@@ -4470,12 +4471,24 @@ function DashboardTab({ agents, updates, clients, deliveries, warehouseItems = [
   );
 }
 
-function RequirementsTotalsTab({ companies, updates, clients, deliveries, agents = [] }) {
+function RequirementsTotalsTab({ companies, updates, clients, deliveries, agents = [], warehouseItems = [] }) {
   const [selectedCompanyFilter, setSelectedCompanyFilter] = useState('');
   const [selectedYearFolder, setSelectedYearFolder] = useState('all');
   const [fabbisognoMode, setFabbisognoMode] = useState('standard');
 
   const agentById = useMemo(() => new Map((agents || []).map((a) => [a.id, a])), [agents]);
+
+  const findWarehouseStock = (compId, materialName) => {
+    const safeWh = Array.isArray(warehouseItems) ? warehouseItems : [];
+    const exactMatch = safeWh.find(
+      (w) => w?.companyId === compId && matchItemNames(w.name, materialName)
+    );
+    if (exactMatch) return Number(exactMatch.quantity) || 0;
+    const genericMatch = safeWh.find(
+      (w) => !w?.companyId && matchItemNames(w.name, materialName)
+    );
+    return genericMatch ? Number(genericMatch.quantity) || 0 : null;
+  };
 
   const getClientCustomSupportsList = (cl, company) => {
     const cfg = cl?.companyConfigs?.[company.id] || {};
@@ -4654,13 +4667,18 @@ function RequirementsTotalsTab({ companies, updates, clients, deliveries, agents
           const foundMat = d.deliveredMaterials?.find((m) => m.id === item.id || m.name === item.name);
           return sum + (foundMat ? Number(foundMat.deliveredQty) || 0 : 0);
         }, 0);
+      const missingMatQty = Math.max(0, neededMatQty - deliveredMatQty);
+      const warehouseQty = findWarehouseStock(company.id, item.name);
+      const toOrderQty = Math.max(0, missingMatQty - (warehouseQty ?? 0));
       return {
         item,
         applicableCount: applicableClients.length,
         totalPoolCount: standardClients.length,
         neededMatQty,
         deliveredMatQty,
-        missingMatQty: Math.max(0, neededMatQty - deliveredMatQty)
+        missingMatQty,
+        warehouseQty,
+        toOrderQty
       };
     });
     return { shouldShow: true, visibleItems, eligibleClients, expectedKits, delivKits, itemStats };
@@ -4705,7 +4723,19 @@ function RequirementsTotalsTab({ companies, updates, clients, deliveries, agents
       return;
     }
 
-    const headers = ['Tipologia', 'Anno', 'Azienda', 'Catalogo', 'Clienti', 'Necessari', 'Consegnati', 'Mancanti'];
+    const headers = [
+      'Tipologia',
+      'Anno',
+      'Azienda',
+      'Catalogo',
+      'Materiale',
+      'Clienti',
+      'Necessari',
+      'Consegnati',
+      'Mancanti',
+      'In Magazzino',
+      'Da Ordinare'
+    ];
     const rows = [];
     displayedCompanies.forEach((comp) => {
       updates
@@ -4717,16 +4747,41 @@ function RequirementsTotalsTab({ companies, updates, clients, deliveries, agents
         .forEach((upd) => {
           const stats = computeUpdateRequirements(upd, comp, 'standard');
           if (!stats.shouldShow) return;
-          rows.push([
-            'Standard',
-            upd.year || new Date().getFullYear(),
-            comp.name,
-            upd.title,
-            stats.eligibleClients.length,
-            stats.expectedKits,
-            stats.delivKits,
-            Math.max(0, stats.expectedKits - stats.delivKits)
-          ]);
+          const updYear = upd.year || new Date().getFullYear();
+          if (stats.itemStats.length > 0) {
+            stats.itemStats.forEach((st) => {
+              rows.push([
+                'Standard',
+                updYear,
+                comp.name,
+                upd.title,
+                st.item.name,
+                st.applicableCount,
+                st.neededMatQty,
+                st.deliveredMatQty,
+                st.missingMatQty,
+                st.warehouseQty !== null ? st.warehouseQty : '—',
+                st.toOrderQty
+              ]);
+            });
+          } else {
+            const missingKits = Math.max(0, stats.expectedKits - stats.delivKits);
+            const whQty = findWarehouseStock(comp.id, upd.title);
+            const toOrder = Math.max(0, missingKits - (whQty ?? 0));
+            rows.push([
+              'Standard',
+              updYear,
+              comp.name,
+              upd.title,
+              upd.title,
+              stats.eligibleClients.length,
+              stats.expectedKits,
+              stats.delivKits,
+              missingKits,
+              whQty !== null ? whQty : '—',
+              toOrder
+            ]);
+          }
         });
     });
     exportToExcelCSV('Fabbisogno_Aggiornamenti_Standard', headers, rows);
@@ -4971,7 +5026,7 @@ function RequirementsTotalsTab({ companies, updates, clients, deliveries, agents
                           Fabbisogno Materiali (filtrato per dotazione):
                         </div>
                         <div className="divide-y divide-slate-100">
-                          {itemStats.map(({ item, applicableCount, totalPoolCount, neededMatQty, deliveredMatQty, missingMatQty }) => {
+                          {itemStats.map(({ item, applicableCount, totalPoolCount, neededMatQty, deliveredMatQty, missingMatQty, warehouseQty, toOrderQty }) => {
 
                             return (
                               <div
@@ -4989,7 +5044,7 @@ function RequirementsTotalsTab({ companies, updates, clients, deliveries, agents
                                     ({applicableCount}/{totalPoolCount} clienti)
                                   </span>
                                 </div>
-                                <div className="flex items-center gap-2 font-bold flex-shrink-0">
+                                <div className="flex items-center flex-wrap gap-2 font-bold flex-shrink-0">
                                   <span className="text-slate-700" title="Necessari">
                                     Nec: {neededMatQty}
                                   </span>
@@ -5002,6 +5057,22 @@ function RequirementsTotalsTab({ companies, updates, clients, deliveries, agents
                                   >
                                     Manc: {missingMatQty}
                                   </span>
+                                  {fabbisognoMode === 'standard' && (
+                                    <>
+                                      <span className="text-slate-500" title="Giacenza Standard in Magazzino">
+                                        Mag: {warehouseQty !== null ? warehouseQty : '—'}
+                                      </span>
+                                      {(warehouseQty ?? 0) >= missingMatQty ? (
+                                        <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                                          OK
+                                        </span>
+                                      ) : (
+                                        <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 text-[10px] font-bold">
+                                          Da ordinare: {toOrderQty}
+                                        </span>
+                                      )}
+                                    </>
+                                  )}
                                 </div>
                               </div>
                             );
