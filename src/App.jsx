@@ -3653,6 +3653,7 @@ function OfficeView({
           updates={updates}
           clients={clients}
           deliveries={deliveries}
+          setDeliveries={setDeliveries}
           agents={agents}
           warehouseItems={warehouseItems}
         />
@@ -4471,10 +4472,19 @@ function DashboardTab({ agents, updates, clients, deliveries, warehouseItems = [
   );
 }
 
-function RequirementsTotalsTab({ companies, updates, clients, deliveries, agents = [], warehouseItems = [] }) {
+function RequirementsTotalsTab({
+  companies,
+  updates,
+  clients,
+  deliveries,
+  setDeliveries,
+  agents = [],
+  warehouseItems = []
+}) {
   const [selectedCompanyFilter, setSelectedCompanyFilter] = useState('');
   const [selectedYearFolder, setSelectedYearFolder] = useState('all');
   const [fabbisognoMode, setFabbisognoMode] = useState('standard');
+  const [realignNotice, setRealignNotice] = useState('');
 
   const agentById = useMemo(() => new Map((agents || []).map((a) => [a.id, a])), [agents]);
 
@@ -4684,6 +4694,96 @@ function RequirementsTotalsTab({ companies, updates, clients, deliveries, agents
     return { shouldShow: true, visibleItems, eligibleClients, expectedKits, delivKits, itemStats };
   };
 
+  const handleRealignHomyIdeaDeliveries = () => {
+    if (!setDeliveries) return;
+    const homyUpdates = (Array.isArray(updates) ? updates : []).filter((u) =>
+      (u?.title || '').toLowerCase().includes('homy idea')
+    );
+    if (homyUpdates.length === 0) {
+      window.alert('Nessun aggiornamento "Homy Idea" trovato.');
+      return;
+    }
+    if (
+      !window.confirm(
+        'Vuoi riallineare i nomi dei materiali nelle consegne già salvate per "Homy Idea" (senza toccare il Magazzino)?'
+      )
+    ) {
+      return;
+    }
+
+    const homyUpdateMap = new Map(homyUpdates.map((u) => [u.id, u]));
+    let updatedDeliveriesCount = 0;
+
+    setDeliveries((prev) =>
+      (Array.isArray(prev) ? prev : []).map((d) => {
+        const upd = homyUpdateMap.get(d.updateId);
+        if (!upd || !Array.isArray(d.deliveredMaterials)) return d;
+
+        const updItems = Array.isArray(upd.contentItems) ? upd.contentItems : [];
+        const findUpdItemByName = (targetName) =>
+          updItems.find(
+            (it) => (it?.name || '').trim().toLowerCase() === targetName.trim().toLowerCase()
+          );
+
+        let changed = false;
+        const expandedMaterials = [];
+
+        d.deliveredMaterials.forEach((m) => {
+          const clean = String(m?.name || '')
+            .replace(/×/g, '')
+            .trim()
+            .toLowerCase()
+            .replace(/\s+/g, ' ');
+
+          let targets = null;
+          if (clean === '1 catalogo' || clean === 'catalogo') {
+            targets = ['Fotografico Homy Idea'];
+          } else if (clean.includes('vetro grigio') && clean.includes('specchio grigio')) {
+            targets = ['Vetro Grigio', 'Specchio Grigio'];
+          } else if (
+            clean.includes('mazzetta laccati') &&
+            clean.includes('travertino') &&
+            clean.includes('arabescato') &&
+            clean.includes('clay dark')
+          ) {
+            targets = ['Laccato', 'Travertino Tivoli', 'Arabescato', 'Clay Dark'];
+          }
+
+          if (targets) {
+            changed = true;
+            targets.forEach((newName, idx) => {
+              const matchedUpdItem = findUpdItemByName(newName);
+              expandedMaterials.push({
+                ...m,
+                id: matchedUpdItem?.id || `${m.id || 'mat'}_${idx}`,
+                name: newName,
+                linkedEquipment: matchedUpdItem?.linkedEquipment ?? m.linkedEquipment ?? '',
+                unitQty: Number(m.unitQty) || 1,
+                deliveredQty: m.deliveredQty !== undefined ? Number(m.deliveredQty) : Number(d.quantity) || 1
+              });
+            });
+          } else {
+            expandedMaterials.push(m);
+          }
+        });
+
+        if (!changed) return d;
+        updatedDeliveriesCount += 1;
+        return {
+          ...d,
+          deliveredMaterials: expandedMaterials
+        };
+      })
+    );
+
+    setRealignNotice(
+      updatedDeliveriesCount > 0
+        ? `Riallineamento completato su ${updatedDeliveriesCount} consegne "Homy Idea" (Magazzino invariato).`
+        : 'Nessuna consegna "Homy Idea" con vecchi nomi da riallineare.'
+    );
+    setTimeout(() => setRealignNotice(''), 6000);
+  };
+
   const handleExport = () => {
     if (fabbisognoMode === 'custom') {
       const headers = [
@@ -4852,6 +4952,15 @@ function RequirementsTotalsTab({ companies, updates, clients, deliveries, agents
             </select>
             <button
               type="button"
+              onClick={handleRealignHomyIdeaDeliveries}
+              className="px-3 py-2 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 text-xs font-bold rounded-xl flex items-center space-x-1.5 transition-colors"
+              title="Aggiorna i vecchi nomi materiale nelle consegne Homy Idea già salvate senza modificare il Magazzino"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Riallinea Consegne Homy Idea</span>
+            </button>
+            <button
+              type="button"
               onClick={handleExport}
               className="px-3.5 py-2 bg-emerald-600 text-white text-xs font-bold rounded-xl flex items-center space-x-1.5"
             >
@@ -4860,6 +4969,11 @@ function RequirementsTotalsTab({ companies, updates, clients, deliveries, agents
             </button>
           </div>
         </div>
+        {realignNotice && (
+          <div className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2 font-bold">
+            {realignNotice}
+          </div>
+        )}
         {fabbisognoMode === 'custom' ? (
           <div className="text-xs text-purple-800 bg-purple-50 border border-purple-200 rounded-xl px-3 py-2 font-medium">
             Stai visualizzando esclusivamente le righe vincolate a supporti marcati come <strong>Pers.</strong> nella dotazione dei clienti (escluse dal Fabbisogno Standard e dallo scarico Magazzino).
